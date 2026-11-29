@@ -312,15 +312,8 @@ public sealed class ContinuousMap
     static void Append(StringBuilder text, float value) =>
         text.Append('/').Append(value.ToString("R", CultureInfo.InvariantCulture));
 
-    public static ContinuousMap Example(bool sealedMap)
+    public static ContinuousMap ExampleMaze()
     {
-        if (sealedMap)
-        {
-            var separated = new ContinuousMap(6, 10);
-            separated.TryObstacle(-1, new MapObstacle(ObstacleKind.Wall, new Vector2(3f, 5f), 0f, 1.86f), out _);
-            return separated;
-        }
-
         var maze = new ContinuousMap(14, 12);
         // 교대로 열린 가로 벽, 내부 가지와 막다른 통로 (연속 0.9단위 RL 이동도 통과 가능한 통로 폭 확보).
         AddWall(maze, 2.6f, 3, 0, 1.55f);

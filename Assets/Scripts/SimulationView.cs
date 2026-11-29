@@ -27,7 +27,7 @@ public sealed partial class SimulationView
     readonly Slider speedSlider, trainingSlider;
     readonly Text trainingSpeedLabel;
     readonly Button pause, reopenPanel, hudSettingsBtn;
-    readonly Button[] settingsTabs, mapTools, obstacleKinds, playbackChoices;
+    readonly Button[] settingsTabs, mapTools, obstacleKinds, navigationPlaybackOptions;
     readonly RectTransform ai, search, epsilon, network, manual, aiResult, weights;
     readonly Button[] methods, learning, searches, initialization;
     readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights;
@@ -47,7 +47,7 @@ public sealed partial class SimulationView
     public LearningMethod Learning { get; private set; } = LearningMethod.Dqn;
     public SearchMethod Search { get; private set; }
     public bool EditingMap { get; private set; } = true;
-    public bool FullPlayback { get; private set; }
+    public bool NavigationFullPlayback { get; private set; }
     public float TrainingSpeed => trainingSlider.value;
     public bool Manual { get; private set; }
     public float Speed => speedSlider.value;
@@ -77,7 +77,7 @@ public sealed partial class SimulationView
         canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
         var scaler = canvas.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(420, 900);
+        scaler.referenceResolution = new Vector2(850, 760);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
 
         root = (RectTransform)canvas.transform;
@@ -90,8 +90,8 @@ public sealed partial class SimulationView
         home = Box(root, "Start screen", UiKit.Backdrop);
         Fill(home);
         var card = CenteredCard(home, "Start card", 520, 12, 28, out _);
-        Label(card, "테크뇽 AI 학습 시뮬레이터", 30, 42, ink, TextAnchor.MiddleCenter, bold: true);
-        Label(card, "강화학습 길찾기, 물리 관절 걷기·점프 학습, 장애물 코스를\nUnity 3D 환경에서 직접 실험할 수 있습니다.", 14, 0, muted, TextAnchor.MiddleCenter, lineSpacing: 1.3f);
+        Label(card, "테크뇽 AI 학습 시뮬레이터", 30, 0, ink, TextAnchor.MiddleCenter, bold: true);
+        Label(card, "강화학습 길찾기, 물리 관절 걷기·점프 학습, 장애물 코스를 Unity 3D 환경에서 직접 실험할 수 있습니다.", 14, 0, muted, TextAnchor.MiddleCenter, lineSpacing: 1.3f);
         UiKit.AddSpacer(card, 2);
         UiKit.AddDivider(card);
         UiKit.AddSpacer(card, 2);
@@ -142,8 +142,7 @@ public sealed partial class SimulationView
         MakeButton(mapSizeBlock, "크기 적용 · 빈 맵 만들기", app.ApplyMapSize);
         Label(mapSizeBlock, "크기 적용과 예시 맵 열기는 현재 편집을 대체합니다.", 12, 0, muted);
         var examples = Row(mapSizeBlock, 6);
-        MakeButton(examples, "갈림길 미로", () => app.LoadExample(false));
-        MakeButton(examples, "경로 없는 맵", () => app.LoadExample(true));
+        MakeButton(examples, "갈림길 미로", app.LoadExampleMaze);
         MakeButton(examples, "달리기 코스", app.LoadCourseMap);
         var maps = Row(mapSizeBlock, 6);
         MakeButton(maps, "맵 저장", app.SaveMap);
@@ -180,6 +179,8 @@ public sealed partial class SimulationView
             RefreshSettings();
         }, segmented: true);
         algorithmHint = Label(aiChoiceBlock, "", 13, 0, muted);
+        var learningDisplay = SectionBlock(ai, "학습 과정 표시");
+        navigationPlaybackOptions = TrainingPlaybackOptions(learningDisplay, SetNavigationPlayback);
 
         var rewardBlock = SectionBlock(ai, "보상 및 에피소드 설정");
         var rewRow = Row(rewardBlock, 8);
@@ -243,18 +244,10 @@ public sealed partial class SimulationView
         speedSlider.onValueChanged.AddListener(_ => UpdateSpeedLabel());
         UpdateSpeedLabel();
 
-        trainingPanel = SectionBlock(output, "백그라운드 학습 및 재생");
+        trainingPanel = SectionBlock(runHead, "학습 진행 및 화면 속도");
         navProgressLabel = Label(trainingPanel, "학습 대기 중", 12, 18, muted);
         navProgressBar = UiKit.CreateProgressBar(trainingPanel, 7f);
-        var playback = Row(trainingPanel, 6);
-        pause = MakeButton(playback, "일시정지", app.TogglePause);
-        playbackChoices = Choices(trainingPanel, new[] { "빠른 재생", "전체 재생" }, index =>
-        {
-            FullPlayback = index == 1;
-            Paint(playbackChoices, index);
-        }, segmented: true);
-        Paint(playbackChoices, 0);
-        Label(trainingPanel, "빠른 재생은 중간 장면을 최대 10회 표시하며 백그라운드에서 연속 학습합니다.", 12, 0, muted);
+        pause = MakeButton(trainingPanel, "일시정지", app.TogglePause);
         trainingSpeedLabel = Label(trainingPanel, "", 12, 18, muted);
         trainingSlider = MakeSlider(trainingPanel, 2, 100, 72);
         trainingSlider.onValueChanged.AddListener(_ => UpdateTrainingSpeed());
@@ -319,7 +312,7 @@ public sealed partial class SimulationView
         camLayout.childForceExpandHeight = true;
         hudSettingsBtn = MakeButton(cameraToolbar, "캐릭터", OpenCharacterSettingsModal, false, 30);
         MakeButton(cameraToolbar, "3D / 위에서 보기", app.ToggleCamera, false, 30);
-        MakeButton(cameraToolbar, "전체 보기", app.ResetCamera, false, 30);
+        MakeButton(cameraToolbar, "카메라 초기화", app.ResetCamera, false, 30);
         cameraToolbar.gameObject.SetActive(false);
 
         reopenPanel = MakeFloatingButton(root, "창 열기", () => SetPanelCollapsed(false));
@@ -360,14 +353,13 @@ public sealed partial class SimulationView
         hudBadge.text = badge;
         hudDetail.text = detail;
         hudProgressBar.Set(progress, progress >= .999f ? UiKit.Success : UiKit.Accent);
-        PositionCameraControls();
     }
 
     public void UpdateNavProgress(int done, int total, int shown, int maxShown, bool active)
     {
         float ratio = total > 0 ? Mathf.Clamp01((float)done / total) : 0f;
-        string playbackText = FullPlayback ? $"전체 재생 {done}회" : $"중간 장면 {shown}/{maxShown}회";
-        navProgressLabel.text = $"백그라운드 학습 {done}/{total}회  ({playbackText})";
+        string playbackText = NavigationFullPlayback ? $"화면 #{shown}" : $"화면 {shown}/{maxShown}회";
+        navProgressLabel.text = $"학습 완료 {done}/{total}회  ({playbackText})";
         navProgressBar.Set(ratio);
         UpdateTrainingHud(active, "길찾기 학습", $"{done}/{total}회 · {playbackText}", ratio);
     }
@@ -478,7 +470,7 @@ public sealed partial class SimulationView
         if (!training) UpdateTrainingHud(false, "", "", 0f);
     }
 
-    void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"중간 장면 재생 속도  {TrainingSpeed:F0} 행동/초";
+    void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"학습 화면 속도  {TrainingSpeed:F0} 행동/초";
 
     public void ShowSettings()
     {
@@ -556,8 +548,7 @@ public sealed partial class SimulationView
         if (layoutSize != size)
         {
             layoutSize = size;
-            Vector2 panelEnd = CompactLayout ? new Vector2(1f, .60f) :
-                new Vector2(Mathf.Clamp(size.x * .31f, 396f, 500f) / size.x, 1f);
+            var panelEnd = new Vector2(Mathf.Clamp(size.x * .31f, 396f, 500f) / size.x, 1f);
             settings.anchorMax = run.anchorMax = motorPanel.anchorMax = panelEnd;
             tooltip.Hide();
             PositionCameraControls();
@@ -580,8 +571,6 @@ public sealed partial class SimulationView
         }
     }
 
-    bool CompactLayout => layoutSize.x < 960f;
-
     static void FitCharacterPreview(LayoutElement previewSize)
     {
         float width = ((RectTransform)previewSize.transform).rect.width;
@@ -596,10 +585,8 @@ public sealed partial class SimulationView
         var viewport = MapCamera.FullViewport;
         if (activeSidePanel != null && !PanelCollapsed)
         {
-            Vector2 panelEnd = activeSidePanel.anchorMax;
-            viewport = CompactLayout
-                ? new UnityEngine.Rect(0f, panelEnd.y, 1f, 1f - panelEnd.y)
-                : new UnityEngine.Rect(panelEnd.x, 0f, 1f - panelEnd.x, 1f);
+            float left = activeSidePanel.anchorMax.x;
+            viewport = new UnityEngine.Rect(left, 0f, 1f - left, 1f);
         }
         if (CameraViewport != viewport)
         {
@@ -610,11 +597,7 @@ public sealed partial class SimulationView
         float availableWidth = viewport.width * layoutSize.x - 24f;
         PlaceCameraControl(cameraToolbar, viewport.center.x, Mathf.Min(396f, availableWidth), 38f, 12f);
         PlaceCameraControl(topHud, viewport.center.x, Mathf.Min(440f, availableWidth), 42f, 58f);
-        if (CompactLayout)
-            PlaceCameraControl((RectTransform)reopenPanel.transform, .5f, 114f, 38f,
-                topHud.gameObject.activeSelf ? 108f : 58f);
-        else
-            PlaceCameraControl((RectTransform)reopenPanel.transform, 0f, 114f, 38f, 12f, 71f);
+        PlaceCameraControl((RectTransform)reopenPanel.transform, 0f, 114f, 38f, 12f, 71f);
     }
 
     static void PlaceCameraControl(RectTransform control, float center, float width, float height, float top, float x = 0f)
@@ -1008,6 +991,32 @@ public sealed partial class SimulationView
                 pill: false, fontSizeOverride: choiceFontSize);
         }
         return choices;
+    }
+
+    Button[] TrainingPlaybackOptions(RectTransform parent, Action<bool> select)
+    {
+        var options = Row(parent, 12);
+        var fast = Row(options);
+        var all = Row(options);
+        var buttons = new[]
+        {
+            MakeButton(fast, "빠른 학습", () => select(false)),
+            MakeButton(all, "전체 보기", () => select(true))
+        };
+        fast.GetComponent<HorizontalLayoutGroup>().childForceExpandWidth = false;
+        all.GetComponent<HorizontalLayoutGroup>().childForceExpandWidth = false;
+        foreach (var option in buttons) option.GetComponent<LayoutElement>().flexibleWidth = 1f;
+        AddHelpIcon(fast, "빠른 학습", "최대 10개 에피소드의 실제 움직임을 보여줍니다. 화면에 표시하지 않는 에피소드도 학습에 반영됩니다.");
+        AddHelpIcon(all, "전체 보기", "모든 에피소드의 실제 학습 움직임을 차례로 보여줍니다. 학습 중에 화면 속도를 조절하거나 일시정지할 수 있습니다.");
+        Label(parent, "전체 보기는 에피소드 수가 많을수록 시간이 오래 걸릴 수 있습니다.", 12, 0, muted);
+        Paint(buttons, 0);
+        return buttons;
+    }
+
+    void SetNavigationPlayback(bool showAll)
+    {
+        NavigationFullPlayback = showAll;
+        Paint(navigationPlaybackOptions, showAll ? 1 : 0);
     }
 
     void Paint(Button[] choices, int selection)

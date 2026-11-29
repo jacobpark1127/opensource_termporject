@@ -23,6 +23,22 @@ public sealed class MotorRig : IDisposable
     public float Upright => Vector3.Dot(Torso.rotation * Vector3.up, Vector3.up);
     public bool Fallen => Torso.position.y < (Character == CharacterKind.Human ? .34f : .17f) || Upright < .35f;
     public float Effort { get; private set; }
+    public int BodyCount => bodies.Count;
+
+    public void RecordPose(List<Pose> frames)
+    {
+        foreach (var body in bodies)
+            frames.Add(new Pose(body.position, body.rotation));
+    }
+
+    public void ApplyRecordedPose(List<Pose> frames, int offset)
+    {
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            var pose = frames[offset + i];
+            bodies[i].transform.SetPositionAndRotation(pose.position, pose.rotation);
+        }
+    }
 
     public static string LayoutFor(CharacterKind character) =>
         character == CharacterKind.Human ? "human-hinges-v1" : "technyong-short-v4";

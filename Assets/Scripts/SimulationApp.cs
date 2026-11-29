@@ -132,8 +132,8 @@ public sealed partial class SimulationApp : MonoBehaviour
         ReplaceMap(new ContinuousMap(width, depth), "새 크기의 빈 맵을 만들었습니다.");
     }
 
-    public void LoadExample(bool sealedMap) =>
-        ReplaceMap(ContinuousMap.Example(sealedMap), sealedMap ? "장벽으로 분리된 예시 맵을 열었습니다." : "갈림길과 막다른 길이 있는 미로를 열었습니다.");
+    public void LoadExampleMaze() =>
+        ReplaceMap(ContinuousMap.ExampleMaze(), "갈림길과 막다른 길이 있는 미로를 열었습니다.");
 
     void ReplaceMap(ContinuousMap map, string status)
     {
@@ -206,7 +206,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         ClearPolicy();
         world.Highlight(Map, -1);
         view.ShowRun(speed);
-        view.SetPanelCollapsed(true);
+        view.SetPanelCollapsed(!view.UsesLearning || !view.NavigationFullPlayback);
         UpdateComparison();
         if (view.UsesLearning)
         {
@@ -301,6 +301,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         float[] geodesic = Map.GeodesicPotential();
         float shapeScale = Mathf.Clamp(learningSettings.GoalReward * .055f, 0f, 1.8f);
         int totalEpisodes = learningSettings.Episodes;
+        bool fullMode = view.NavigationFullPlayback;
         int maxShown = Mathf.Min(10, totalEpisodes);
         int displayInterval = totalEpisodes <= 10 ? 1 : Mathf.CeilToInt(totalEpisodes / 8f);
         float[] bestCheckpoint = null;
@@ -367,9 +368,8 @@ public sealed partial class SimulationApp : MonoBehaviour
             currentReward = 0f;
             var position = Map.Start;
             var observations = Observe(position);
-            var trace = new List<Vector2> { position };
-            bool fullMode = view.FullPlayback;
             bool isSnapshotEpisode = !fullMode && (episode == 1 || episode % displayInterval == 0 || episode == totalEpisodes);
+            var trace = fullMode || isSnapshotEpisode ? new List<Vector2> { position } : null;
             if (fullMode) lastShownEpisode = episode;
             bool reached = false;
             var epVisits = new int[Map.BinCount];
@@ -381,6 +381,7 @@ public sealed partial class SimulationApp : MonoBehaviour
                 world.Place(position);
                 world.DrawPaths(before.Points, null);
                 ShowHistory();
+                view.UpdateNavProgress(episode - 1, totalEpisodes, episode, totalEpisodes, true);
                 SetTrainingStatus("출발  ·  새 에피소드를 시작합니다.");
                 yield return Hold(.12f);
             }
@@ -416,7 +417,7 @@ public sealed partial class SimulationApp : MonoBehaviour
                 policy.Observe(observations, action, shaped, nextState, done);
                 observations = nextState;
                 position = next;
-                if (moved && (fullMode || isSnapshotEpisode)) trace.Add(position);
+                if (moved) trace?.Add(position);
 
                 if (fullMode)
                 {
@@ -480,6 +481,7 @@ public sealed partial class SimulationApp : MonoBehaviour
 
             if (fullMode)
             {
+                view.UpdateNavProgress(episode, totalEpisodes, episode, totalEpisodes, true);
                 SetTrainingStatus(reached ? "성공  ·  목적지 도착" : "실패  ·  최대 행동 횟수 도달");
                 ShowHistory();
                 yield return Hold(.36f);
@@ -500,7 +502,14 @@ public sealed partial class SimulationApp : MonoBehaviour
             }
         }
 
-        // 백그라운드 학습이 완료되면 남은 중간 장면 재생을 기다리지 않고 즉시 최종 학습 모델 평가로 넘어간다.
+        for (float left = 1.25f; !fullMode && (animTrace != null || pendingTrace != null) && left > 0f;)
+        {
+            while (paused) yield return null;
+            AdvanceVisualPlayback(Time.unscaledDeltaTime);
+            view.UpdateNavProgress(totalEpisodes, totalEpisodes, animShownCount, maxShown, true);
+            left -= Time.unscaledDeltaTime;
+            yield return null;
+        }
         animTrace = pendingTrace = null;
         if (bestCheckpoint != null && !Evaluate().Reached)
         {
@@ -525,7 +534,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     {
         trainingStatus = message;
         if (!refresh) return;
-        string displayNote = view.FullPlayback
+        string displayNote = view.NavigationFullPlayback
             ? $"화면 표시: 전체 ({currentEpisode}회)"
             : $"화면 마지막 표시: {(lastShownEpisode > 0 ? lastShownEpisode + "회" : "대기")}  ·  실제 학습: {currentEpisode}회";
         view.Result($"{Name}   ·   실제 학습 에피소드 {currentEpisode} / {learningSettings.Episodes}\n{displayNote}\n현재 누적 보상 {currentReward:F2}\n{TrainingSummary()}");

@@ -146,7 +146,7 @@ public sealed partial class SimulationView
     Button navResSaveBtn, navResReplayBtn, navResCloseBtn, navResNextBtn;
     MotorTask trainingResultTask;
 
-    Button[] motorReturnButtons, motorInitialization;
+    Button[] motorReturnButtons, motorInitialization, motorPlaybackOptions;
     Button motorStart, motorDemo, motorCourseStart, motorPause, motorStop, pickGoal;
     Button[] motorSources, walkSources, jumpSources, navSources, courseMethods, courseRecAiMethods,
         courseTabs, courseTools, courseKinds;
@@ -177,6 +177,7 @@ public sealed partial class SimulationView
     public SearchMethod CourseSearch { get; private set; } = SearchMethod.AStar;
     public LearningMethod CourseRecommendedAi { get; private set; } = LearningMethod.Dqn;
     public float MotorSpeed => motorSpeed.value;
+    public bool MotorFullPlayback { get; private set; }
     public int NavigationDrive { get; private set; }
 
     void BuildHub(RectTransform root, SimulationApp app, MotorSimulation motor)
@@ -236,8 +237,10 @@ public sealed partial class SimulationView
 
         // ---- 걷기 / 점프 전용 연습 설정 (코스 UI와 완전 분리) ----
         motorPractice = Group(content, "Practice settings");
+        var learningDisplay = SectionBlock(motorPractice, "학습 과정 표시", first: true);
+        motorPlaybackOptions = TrainingPlaybackOptions(learningDisplay, SetMotorPlayback);
 
-        motorWalkGoal = SectionBlock(motorPractice, "걷기 목적지 좌표", first: true);
+        motorWalkGoal = SectionBlock(motorPractice, "걷기 목적지 좌표");
         var goalRow = Row(motorWalkGoal, 8);
         Field(Group(goalRow, "Goal X"), "walkX", "목적지 X", "5",
             "에이전트가 걸어서 도달할 목표 X 좌표(0.6~9.4)입니다.");
@@ -252,14 +255,14 @@ public sealed partial class SimulationView
         var trainBlock = SectionBlock(motorPractice, "Unity 물리 학습 설정");
         var counts = Row(trainBlock, 8);
         Field(Group(counts, "Limit"), "motorEpisodes", "에피소드 (0 = 계속)", "48",
-            "물리 환경에서 반복 학습할 총 에피소드 횟수입니다. 백그라운드에서 고속 학습되며 화면에는 최대 10회의 중간 장면만 재생됩니다.");
+            "물리 환경에서 반복 학습할 에피소드 수입니다. 0을 입력하면 중지할 때까지 학습합니다.");
         Field(Group(counts, "Steps"), "motorSteps", "에피소드당 물리 틱", "1650",
             "한 에피소드의 최대 물리 계산 횟수(1틱=0.01초)입니다. 목표 거리가 멀면 틱을 넉넉히 늘려야 도달할 수 있습니다.");
         var rates = Row(trainBlock, 8);
         Field(Group(rates, "Rate"), "motorRate", "학습률 (0.001~1)", "0.09",
             "에피소드 보상 차이에 따라 신경망 파라미터를 수정하는 폭입니다. 크면 빠르게 변하지만 불안정해질 수 있습니다.");
         Field(Group(rates, "Speed"), "motorSpeed", "화면 재생 배속 (0.25~8)", "4",
-            "화면에 표시되는 중간 학습 장면의 재생 배속입니다. 배속과 관계없이 백그라운드 학습은 최대 속도로 계속 진행됩니다.");
+            "빠른 학습에서는 기록된 장면의 재생 속도만 조절합니다. 전체 보기에서는 실제 학습 진행 속도를 조절합니다.");
         var positive = Row(trainBlock, 8);
         Field(Group(positive, "Progress"), "motorProgress", "거리 보상", "7.2",
             "목표 방향으로 전진한 거리당 주어지는 보상입니다. 높을수록 앞쪽으로 빠르게 이동하려는 보행을 유도합니다.");
@@ -430,7 +433,7 @@ public sealed partial class SimulationView
     }
 
     public void UpdateMotorTrainingProgress(bool active, int completedEpisodes, int totalEpisodes,
-        int previewShown, int maxPreviews, bool finalDemo, string badgeTitle)
+        int previewShown, int maxPreviews, bool showAll, bool finalDemo, string badgeTitle)
     {
         if (!active)
         {
@@ -439,7 +442,8 @@ public sealed partial class SimulationView
         }
         float ratio = totalEpisodes > 0 ? Mathf.Clamp01((float)completedEpisodes / totalEpisodes) : (completedEpisodes % 20) / 20f;
         string totalTxt = totalEpisodes > 0 ? totalEpisodes.ToString() : "계속";
-        string screenTxt = finalDemo ? "최종 모델 시연 중" : $"중간 장면 {previewShown}/{maxPreviews}회";
+        string screenTxt = finalDemo ? "최종 모델 시연 중" :
+            showAll ? $"화면 #{previewShown}" : $"화면 {previewShown}/{maxPreviews}회";
         UpdateTrainingHud(true, badgeTitle, $"{completedEpisodes}/{totalTxt}회 · {screenTxt}", finalDemo ? 1f : ratio);
     }
 
@@ -643,12 +647,14 @@ public sealed partial class SimulationView
         trainResTopBar.color = tone;
         trainResBorder.color = new Color(tone.r, tone.g, tone.b, .65f);
 
-        string taskLabel = summary.Task == MotorTask.Walk ? "걷기 학습 완료" : "점프 학습 완료";
-        trainResTitle.text = taskLabel;
+        bool stopped = summary.DemoOutcome == "중지";
+        string taskLabel = summary.Task == MotorTask.Walk ? "걷기" : "점프";
+        trainResTitle.text = $"{taskLabel} 학습 {(stopped ? "중지" : "완료")}";
         trainResTitle.color = ink;
 
         trainResBadgeBg.color = new Color(tone.r, tone.g, tone.b, .20f);
-        trainResBadge.text = summary.DemoSuccess ? "최종 시연 · 성공" : $"최종 시연 · 실패 ({summary.DemoOutcome})";
+        trainResBadge.text = stopped ? "학습 중지" :
+            summary.DemoSuccess ? "최종 시연 · 성공" : $"최종 시연 · 실패 ({summary.DemoOutcome})";
         trainResBadge.color = summary.DemoSuccess ? new Color(.56f, .90f, .73f) : new Color(.97f, .78f, .52f);
 
         float rate = summary.CompletedEpisodes > 0 ? (summary.SuccessEpisodes * 100f / summary.CompletedEpisodes) : 0f;
@@ -979,7 +985,7 @@ public sealed partial class SimulationView
             ApplyMotorSettings(MotorSettings.Recommended(kind, app.CurrentCharacter));
         }
 
-        UpdateMotorTrainingProgress(false, 0, 0, 0, 10, false, "");
+        UpdateMotorTrainingProgress(false, 0, 0, 0, 10, false, false, "");
         MotorControls(false, false);
         LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
         if (motorScrollRect != null) motorScrollRect.verticalNormalizedPosition = 1f;
@@ -1011,6 +1017,7 @@ public sealed partial class SimulationView
             else item.interactable = true;
         }
         foreach (var tab in courseTabs) tab.interactable = !busy;
+        foreach (var option in motorPlaybackOptions) option.interactable = !busy;
         Caption(motorPause, paused ? "재개" : "일시정지");
     }
 
@@ -1021,6 +1028,12 @@ public sealed partial class SimulationView
 
     void UpdateMotorSpeed() => motorSpeedText.text = $"화면 재생 속도  {MotorSpeed:F2}배 (물리 간격 0.01초)";
     public void SetMotorSpeed(float value) => motorSpeed.value = value;
+
+    public void SetMotorPlayback(bool showAll)
+    {
+        MotorFullPlayback = showAll;
+        Paint(motorPlaybackOptions, showAll ? 1 : 0);
+    }
 
     public Vector2 WalkTarget => new Vector2(ReadFloat("walkX"), ReadFloat("walkZ"));
 
@@ -1150,7 +1163,7 @@ public sealed partial class SimulationView
     public sealed class NavigationPreferences
     {
         public int version = 1;
-        public bool usesLearning, manual;
+        public bool usesLearning, manual, showAllEpisodes;
         public LearningMethod learning;
         public SearchMethod search;
         public int drive;
@@ -1195,7 +1208,8 @@ public sealed partial class SimulationView
 
     public NavigationPreferences CaptureNavigationSettings() => new NavigationPreferences
     {
-        usesLearning = UsesLearning, manual = Manual, learning = Learning, search = Search, drive = NavigationDrive,
+        usesLearning = UsesLearning, manual = Manual, showAllEpisodes = NavigationFullPlayback,
+        learning = Learning, search = Search, drive = NavigationDrive,
         values = NavigationFields.Select(Value).ToArray(), parameters = Parameters.text
     };
 
@@ -1222,6 +1236,7 @@ public sealed partial class SimulationView
         Learning = data.learning;
         Search = data.search;
         NavigationDrive = data.drive;
+        SetNavigationPlayback(data.showAllEpisodes);
         for (int i = 0; i < NavigationFields.Length; i++) inputs[NavigationFields[i]].text = data.values[i];
         SaveCurrentNavPreset();
         Parameters.text = data.parameters ?? "";

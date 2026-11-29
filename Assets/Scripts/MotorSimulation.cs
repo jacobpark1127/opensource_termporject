@@ -11,6 +11,7 @@ public sealed class MotorSimulation : MonoBehaviour
     const float JumpDemoZ = 4.8f;
     const float BgStepBudgetSeconds = .010f;
     const int MaxBgTicksPerFrame = 220;
+    const int PreviewSampleTicks = 2;
     static readonly Vector2 WalkStart = new Vector2(5, 2.3f);
     static Vector2 JumpStartFor(CharacterKind ch) => new Vector2(4f, JumpDemoZ - (ch == CharacterKind.Technyong ? .34f : .52f));
     static readonly Vector2 JumpGoalPoint = new Vector2(4, JumpDemoZ + .55f);
@@ -28,7 +29,7 @@ public sealed class MotorSimulation : MonoBehaviour
     MotorTask task;
     MotorSettings settings;
     MotorOptimizer optimizer;
-    MotorPolicy walk, jump, bgPolicy;
+    MotorPolicy walk, jump, trainingPolicy;
     bool paused, visible, isCourseMode, externalNavigation, jumped, airborne;
     int episodes, successes, ticks, landingTicks, nextWaypoint, nextCrossingIndex;
     float time, accumulator, reward, distance, peak, renderTimer, jumpStarted, settleStarted, walkResumed;
@@ -38,13 +39,21 @@ public sealed class MotorSimulation : MonoBehaviour
     string detail, sources, transferNote;
     string courseWalkLabel, courseJumpLabel, courseNavLabel;
 
-    // 백그라운드 고속 학습 + 최대 10회 중간 장면 비동기 재생 상태
-    int bgTicks, bgLandingTicks, previewShown, maxPreviews, previewInterval, nextPreviewEpisode, previewEpisodeIndex, pendingPreviewEp;
-    float bgTime, bgReward, bgPeak;
-    bool bgAirborne, bgJumped, previewPlaying;
-    Vector2 bgPrevious;
-    float[] pendingPreviewWeights;
+    sealed class EpisodeRecording
+    {
+        public readonly int Number;
+        public readonly List<Pose> Poses = new List<Pose>();
+
+        public EpisodeRecording(int number) => Number = number;
+    }
+
+    int trainingTicks, trainingLandingTicks, previewShown, maxPreviews, previewInterval, nextPreviewEpisode, previewEpisodeIndex;
+    float trainingReward, trainingPeak, previewTime, previewEndWait;
+    bool trainingAirborne, trainingEpisodeActive, fullTrainingPlayback;
+    EpisodeRecording recording, pendingPreview, activePreview;
     MotorModel pendingFinalModel;
+    bool TrainingComplete => settings.episodes > 0 && episodes >= settings.episodes;
+    MotorStage TrainingStage => fullTrainingPlayback ? stage : bgStage;
 
     // 학습 완료 결과 팝업(저장 / 다시 시연)용 최근 학습 모델 상태
     MotorModel lastTrainedModel;
@@ -134,12 +143,12 @@ public sealed class MotorSimulation : MonoBehaviour
             FinishTraining("화면을 닫아 학습을 중지했습니다.", false);
         DisposeBgStage();
         run = RunKind.Idle;
-        visible = paused = isCourseMode = externalNavigation = previewPlaying = false;
-        pendingPreviewWeights = null;
+        visible = paused = isCourseMode = externalNavigation = false;
+        ClearTrainingPlayback();
         pendingFinalModel = null;
         replayingTrainedResult = false;
         view?.HideTrainingResultModal();
-        view?.UpdateMotorTrainingProgress(false, 0, 0, 0, 10, false, "");
+        view?.UpdateMotorTrainingProgress(false, 0, 0, 0, 10, false, false, "");
         stage?.Dispose();
         stage = null;
     }
@@ -148,7 +157,6 @@ public sealed class MotorSimulation : MonoBehaviour
     {
         bgStage?.Dispose();
         bgStage = null;
-        bgPolicy = null;
     }
 
     void OnDestroy()
@@ -177,6 +185,14 @@ public sealed class MotorSimulation : MonoBehaviour
             task == MotorTask.Walk ? WalkSize : JumpDepth,
             MapCamera.FullViewport, headless: true);
         if (task == MotorTask.Jump) bgStage.Hurdle(new Vector2(JumpGoalPoint.x, JumpDemoZ), 1.8f);
+    }
+
+    void ClearTrainingPlayback()
+    {
+        trainingPolicy = null;
+        trainingEpisodeActive = false;
+        recording = pendingPreview = activePreview = null;
+        previewTime = previewEndWait = 0f;
     }
 
     void PrepareCourseStage(ContinuousMap map, bool frame = true)
@@ -317,65 +333,60 @@ public sealed class MotorSimulation : MonoBehaviour
         if (!CheckTarget()) return;
 
         PreparePracticeStage();
-        PrepareBackgroundStage();
+        fullTrainingPlayback = view.MotorFullPlayback;
+        if (!fullTrainingPlayback) PrepareBackgroundStage();
+        ClearTrainingPlayback();
         optimizer = new MotorOptimizer(settings);
         episodes = successes = 0;
-        previewShown = 0;
+        previewShown = previewEpisodeIndex = 0;
         maxPreviews = settings.episodes > 0 ? Mathf.Min(10, settings.episodes) : 10;
         previewInterval = settings.episodes <= 0
             ? 8
             : (settings.episodes <= 10 ? 1 : Mathf.CeilToInt(settings.episodes / 9f));
         nextPreviewEpisode = 1;
-        pendingPreviewWeights = null;
         pendingFinalModel = null;
         lastTrainedSaved = false;
         replayingTrainedResult = false;
-        previewPlaying = false;
 
         run = RunKind.Training;
-        sources = $"Unity 물리 백그라운드 학습 · {(CurrentChar == CharacterKind.Human ? "사람" : "테크뇽")}";
+        sources = $"Unity 물리 학습 · {(CurrentChar == CharacterKind.Human ? "사람" : "테크뇽")}";
         view.SetMotorSpeed(settings.speed);
         view.MotorControls(true, false);
-        view.SetPanelCollapsed(true);
+        view.SetPanelCollapsed(!fullTrainingPlayback);
 
-        // 첫 번째 에피소드를 백그라운드에서 시작하고, 동시에 화면에 중간 장면 #1을 재생한다.
-        var firstWeights = BeginBackgroundEpisode();
-        StartPreviewScene(1, firstWeights);
-        nextPreviewEpisode = 1 + previewInterval;
-        UpdateTrainingProgressUi(false);
-        Report($"백그라운드 학습 중 · 중간 장면 {previewShown}/{maxPreviews}");
-    }
-
-    float[] BeginBackgroundEpisode()
-    {
-        var heading = Direction(start, target);
-        bgPrevious = start;
-        bgStage.Reset(start, heading);
-        var weights = optimizer.Candidate();
-        bgPolicy = new MotorPolicy(task, CurrentChar, weights);
-        bgAirborne = bgJumped = false;
-        bgTime = bgReward = 0f;
-        bgPeak = bgStage.Rig.StandingHeight;
-        bgTicks = bgLandingTicks = 0;
-        return weights;
-    }
-
-    void StartPreviewScene(int episodeNumber, float[] weights)
-    {
-        previewEpisodeIndex = episodeNumber;
-        previewShown++;
-        previewPlaying = true;
-        var previewPolicy = new MotorPolicy(task, CurrentChar, (float[])weights.Clone());
-        if (task == MotorTask.Walk) walk = previewPolicy;
-        else jump = previewPolicy;
         ResetTrial(Direction(start, target));
+        BeginTrainingEpisode();
+        UpdateTrainingProgressUi(false);
+        Report(TrainingProgressStatus());
+    }
+
+    void BeginTrainingEpisode()
+    {
+        TrainingStage.Reset(start, Direction(start, target));
+        trainingPolicy = new MotorPolicy(task, CurrentChar, optimizer.Candidate());
+        trainingEpisodeActive = true;
+        trainingAirborne = false;
+        trainingReward = 0f;
+        trainingPeak = TrainingStage.Rig.StandingHeight;
+        trainingTicks = trainingLandingTicks = 0;
+        int number = episodes + 1;
+        if (fullTrainingPlayback)
+        {
+            previewShown = previewEpisodeIndex = number;
+            accumulator = 0f;
+        }
+        else if (previewShown < maxPreviews && pendingPreview == null && number >= nextPreviewEpisode)
+        {
+            recording = new EpisodeRecording(number);
+            TrainingStage.Rig.RecordPose(recording.Poses);
+            nextPreviewEpisode = number + previewInterval;
+        }
     }
 
     void StartTrainingFinalDemo(MotorModel finalModel)
     {
         DisposeBgStage();
-        pendingPreviewWeights = null;
-        previewPlaying = false;
+        ClearTrainingPlayback();
         pendingFinalModel = finalModel;
 
         var finalPolicy = new MotorPolicy(task, CurrentChar, (float[])finalModel.weights.Clone());
@@ -386,13 +397,21 @@ public sealed class MotorSimulation : MonoBehaviour
         ResetTrial(Direction(start, target));
         view.SetMotorSpeed(Mathf.Min(view.MotorSpeed, 2f));
         UpdateTrainingProgressUi(true);
-        Report("백그라운드 학습 완료 · 최종 모델 결과 시연 중");
+        Report("학습 완료 · 최종 모델 시연 중");
     }
 
     void UpdateTrainingProgressUi(bool finalDemo)
     {
-        string badge = task == MotorTask.Walk ? "걷기 백그라운드 학습" : "점프 백그라운드 학습";
-        view.UpdateMotorTrainingProgress(true, episodes, settings.episodes, previewShown, maxPreviews, finalDemo, badge);
+        string badge = task == MotorTask.Walk ? "걷기 학습" : "점프 학습";
+        view.UpdateMotorTrainingProgress(true, episodes, settings.episodes, previewShown, maxPreviews, fullTrainingPlayback, finalDemo, badge);
+    }
+
+    string TrainingProgressStatus()
+    {
+        string count = settings.episodes > 0 ? settings.episodes.ToString() : "계속";
+        string screen = fullTrainingPlayback ? $"전체 보기 #{previewEpisodeIndex}" :
+            $"빠른 학습 · 화면 {previewShown}/{maxPreviews}회";
+        return $"학습 완료 {episodes}/{count}회 · {screen}";
     }
 
     bool CheckTarget()
@@ -638,7 +657,11 @@ public sealed class MotorSimulation : MonoBehaviour
         try
         {
             DataFiles.Save($"settings-{task}-{CurrentChar}",
-                new MotorPreferences { task = task, character = CurrentChar, values = values, target = view.WalkTarget });
+                new MotorPreferences
+                {
+                    task = task, character = CurrentChar, values = values, target = view.WalkTarget,
+                    showAllEpisodes = view.MotorFullPlayback
+                });
             view.MotorStatus("현재 설정을 저장했습니다.", "");
         }
         catch (Exception ex) { view.MotorStatus("설정 저장 실패. " + ex.Message, ""); }
@@ -651,6 +674,7 @@ public sealed class MotorSimulation : MonoBehaviour
             var saved = DataFiles.Load<MotorPreferences>($"settings-{task}-{CurrentChar}");
             if (!saved.Valid(task, CurrentChar)) throw new InvalidOperationException("설정 버전, 캐릭터 또는 입력 범위가 맞지 않습니다.");
             view.ApplyMotorSettings(saved.values);
+            view.SetMotorPlayback(saved.showAllEpisodes);
             if (task == MotorTask.Walk) view.SetWalkTarget(saved.target);
             view.MotorStatus("설정을 불러왔습니다.", "");
         }
@@ -664,6 +688,7 @@ public sealed class MotorSimulation : MonoBehaviour
         public MotorTask task;
         public CharacterKind character;
         public MotorSettings values;
+        public bool showAllEpisodes;
         public Vector2 target;
 
         public bool Valid(MotorTask expectedTask, CharacterKind expectedChar) =>
@@ -693,11 +718,10 @@ public sealed class MotorSimulation : MonoBehaviour
     void FinishTraining(string message, bool showResultModal, bool demoSuccess = false, string demoOutcome = "")
     {
         DisposeBgStage();
-        pendingPreviewWeights = null;
-        previewPlaying = false;
+        ClearTrainingPlayback();
         run = RunKind.Idle;
         paused = false;
-        view.UpdateMotorTrainingProgress(false, 0, 0, 0, maxPreviews, false, "");
+        view.UpdateMotorTrainingProgress(false, 0, 0, 0, maxPreviews, false, false, "");
         view.MotorControls(false, false);
 
         var ch = CurrentChar;
@@ -730,8 +754,7 @@ public sealed class MotorSimulation : MonoBehaviour
         }
 
         models[(int)ch, (int)task] = saved;
-        string taskKo = task == MotorTask.Walk ? "걷기" : "점프";
-        view.MotorStatus($"{taskKo} 학습 완료 · 현재 세션에서 사용자 학습 버전을 사용할 수 있습니다.", "");
+        view.MotorStatus($"{message} 현재 세션에서 사용자 학습 버전을 사용할 수 있습니다.", "");
 
         if (!showResultModal) return;
 
@@ -845,44 +868,7 @@ public sealed class MotorSimulation : MonoBehaviour
 
         if (run == RunKind.Training)
         {
-            // 1) 화면 표시용 중간 장면 재생(최대 10회): 백그라운드 학습과 독립적으로 부드럽게 재생
-            if (!previewPlaying && pendingPreviewWeights != null && previewShown < maxPreviews)
-            {
-                StartPreviewScene(pendingPreviewEp, pendingPreviewWeights);
-                pendingPreviewWeights = null;
-            }
-            if (previewPlaying)
-            {
-                accumulator = Mathf.Min(.20f, accumulator + frame * view.MotorSpeed);
-                float visBudget = Time.realtimeSinceStartup;
-                int visSteps = 0;
-                while (accumulator >= MotorStage.StepSeconds && previewPlaying && visSteps < 16 && Time.realtimeSinceStartup - visBudget < .004f)
-                {
-                    accumulator -= MotorStage.StepSeconds;
-                    StepPreviewScene();
-                    visSteps++;
-                }
-            }
-
-            // 2) 백그라운드 고속 학습 씬(bgStage): 화면 재생 도중에도 멈추지 않고 계속 다음 에피소드 학습
-            float bgBudget = Time.realtimeSinceStartup;
-            int bgSteps = 0;
-            while (run == RunKind.Training && bgStage != null && bgSteps < MaxBgTicksPerFrame &&
-                   Time.realtimeSinceStartup - bgBudget < BgStepBudgetSeconds)
-            {
-                StepBackgroundTraining();
-                bgSteps++;
-            }
-
-            renderTimer += frame;
-            if (run == RunKind.Training && renderTimer >= .08f)
-            {
-                renderTimer = 0f;
-                UpdateTrainingProgressUi(false);
-                Report(previewPlaying
-                    ? $"백그라운드 학습 중 ({episodes}/{(settings.episodes == 0 ? "계속" : settings.episodes.ToString())}회) · 중간 장면 {previewShown}/{maxPreviews} (#{previewEpisodeIndex})"
-                    : $"백그라운드 고속 학습 중 ({episodes}/{(settings.episodes == 0 ? "계속" : settings.episodes.ToString())}회) · 중간 장면 {previewShown}/{maxPreviews}");
-            }
+            UpdateTraining(frame);
             return;
         }
 
@@ -907,115 +893,154 @@ public sealed class MotorSimulation : MonoBehaviour
         }
     }
 
-    void StepPreviewScene()
+    void UpdateTraining(float frame)
     {
-        var rig = stage.Rig;
-        var position = Horizontal(rig.Position);
-        bool jumpTask = task == MotorTask.Jump;
-        Vector2 heading = jumpTask ? Direction(start, target) : Direction(position, target);
-        MotorPolicy controller = jumpTask ? jump : walk;
-        controller.Drive(stage, heading, time, Vector2.Distance(position, target));
-
-        stage.Advance();
-        ticks++;
-        time = ticks * MotorStage.StepSeconds;
-        position = Horizontal(rig.Position);
-        distance += Vector2.Distance(previous, position);
-        previous = position;
-        peak = Mathf.Max(peak, rig.Position.y);
-
-        if (jumpTask)
+        if (fullTrainingPlayback)
         {
-            float along = Vector2.Dot(position - new Vector2(JumpGoalPoint.x, JumpDemoZ), Vector2.up);
-            float clearanceThreshold = CurrentChar == CharacterKind.Technyong ? .20f : .31f;
-            airborne |= (rig.FeetBottom > RunningCourse.HurdleHeight * .55f || rig.Position.y > rig.StandingHeight + .06f) && Mathf.Abs(along) < .65f;
-            bool landed = airborne && along > clearanceThreshold && rig.Upright > .64f &&
-                (rig.FootGrounded(0, stage) || rig.FootGrounded(1, stage));
-            landingTicks = landed ? landingTicks + 1 : 0;
-            if (landingTicks >= 6) jumped = true;
+            if (TrainingComplete)
+            {
+                CompleteTraining();
+                return;
+            }
+            if (!trainingEpisodeActive)
+            {
+                // 새 에피소드의 시작 자세를 한 프레임 표시한 뒤 물리를 진행한다.
+                BeginTrainingEpisode();
+                UpdateTrainingProgressUi(false);
+                Report(TrainingProgressStatus());
+                return;
+            }
+            accumulator = Mathf.Min(.24f, accumulator + frame * view.MotorSpeed);
+            float budget = Time.realtimeSinceStartup;
+            for (int step = 0; step < 22 && accumulator >= MotorStage.StepSeconds && trainingEpisodeActive &&
+                 Time.realtimeSinceStartup - budget < .009f; step++)
+            {
+                accumulator -= MotorStage.StepSeconds;
+                StepTrainingEpisode();
+            }
         }
-
-        bool success = jumpTask ? jumped : Vector2.Distance(position, target) < .35f;
-        if (stage.Fell || ticks >= settings.steps || success)
-            previewPlaying = false;
+        else
+        {
+            float budget = Time.realtimeSinceStartup;
+            for (int step = 0; step < MaxBgTicksPerFrame && !TrainingComplete &&
+                 Time.realtimeSinceStartup - budget < BgStepBudgetSeconds; step++)
+            {
+                if (!trainingEpisodeActive) BeginTrainingEpisode();
+                StepTrainingEpisode();
+            }
+            UpdateRecordedPreview(frame);
+            if (TrainingComplete)
+            {
+                previewEndWait += frame;
+                if ((activePreview == null && pendingPreview == null) || previewEndWait >= 1.25f)
+                {
+                    CompleteTraining();
+                    return;
+                }
+            }
+        }
+        renderTimer += frame;
+        if (renderTimer < .08f && trainingEpisodeActive) return;
+        renderTimer = 0f;
+        UpdateTrainingProgressUi(false);
+        Report(TrainingProgressStatus());
     }
 
-    void StepBackgroundTraining()
+    void UpdateRecordedPreview(float frame)
     {
-        var rig = bgStage.Rig;
+        var rig = stage.Rig;
+        if (activePreview == null)
+        {
+            if (pendingPreview == null) return;
+            activePreview = pendingPreview;
+            pendingPreview = null;
+            previewShown++;
+            previewEpisodeIndex = activePreview.Number;
+            previewTime = 0f;
+            rig.ApplyRecordedPose(activePreview.Poses, 0);
+            return;
+        }
+
+        previewTime += frame * view.MotorSpeed;
+        int lastSample = activePreview.Poses.Count / rig.BodyCount - 1;
+        int sample = Mathf.Min(lastSample, (int)(previewTime / (PreviewSampleTicks * MotorStage.StepSeconds)));
+        rig.ApplyRecordedPose(activePreview.Poses, sample * rig.BodyCount);
+        if (sample == lastSample) activePreview = null;
+    }
+
+    void CompleteTraining()
+    {
+        var trained = BuildTrainedModel(CurrentChar);
+        models[(int)CurrentChar, (int)task] = trained;
+        StartTrainingFinalDemo(trained);
+    }
+
+    void StepTrainingEpisode()
+    {
+        var arena = TrainingStage;
+        var rig = arena.Rig;
         var position = Horizontal(rig.Position);
         bool jumpTask = task == MotorTask.Jump;
         Vector2 heading = jumpTask ? Direction(start, target) : Direction(position, target);
         float remainingBefore = Vector2.Distance(position, target);
 
-        bgPolicy.Drive(bgStage, heading, bgTime, remainingBefore);
-        bgStage.Advance();
-        bgTicks++;
-        bgTime = bgTicks * MotorStage.StepSeconds;
+        trainingPolicy.Drive(arena, heading, trainingTicks * MotorStage.StepSeconds, remainingBefore);
+        arena.Advance();
+        trainingTicks++;
         position = Horizontal(rig.Position);
-        bgPrevious = position;
-        float newPeak = Mathf.Max(bgPeak, rig.Position.y);
+        float remaining = Vector2.Distance(position, target);
+        float newPeak = Mathf.Max(trainingPeak, rig.Position.y);
 
         float forwardSpeed = Vector2.Dot(Horizontal(rig.Torso.linearVelocity), heading);
-        bgReward += settings.progress * (remainingBefore - Vector2.Distance(position, target)) +
+        trainingReward += settings.progress * (remainingBefore - remaining) +
             Mathf.Max(0f, rig.Upright) * settings.balance * MotorStage.StepSeconds +
             rig.Effort * settings.effort * MotorStage.StepSeconds;
         if (!jumpTask)
         {
-            bgReward += Mathf.Max(0f, forwardSpeed) * (settings.progress * .12f) * MotorStage.StepSeconds;
-            bgReward -= Mathf.Max(0f, -forwardSpeed) * (settings.progress * .30f) * MotorStage.StepSeconds;
+            trainingReward += Mathf.Max(0f, forwardSpeed) * (settings.progress * .12f) * MotorStage.StepSeconds;
+            trainingReward -= Mathf.Max(0f, -forwardSpeed) * (settings.progress * .30f) * MotorStage.StepSeconds;
         }
         else
         {
-            bgReward += settings.height * (newPeak - bgPeak);
+            trainingReward += settings.height * (newPeak - trainingPeak);
         }
-        bgPeak = newPeak;
+        trainingPeak = newPeak;
 
         if (jumpTask)
         {
             float along = Vector2.Dot(position - new Vector2(JumpGoalPoint.x, JumpDemoZ), Vector2.up);
             float clearanceThreshold = CurrentChar == CharacterKind.Technyong ? .20f : .31f;
-            bgAirborne |= (rig.FeetBottom > RunningCourse.HurdleHeight * .55f || rig.Position.y > rig.StandingHeight + .06f) && Mathf.Abs(along) < .65f;
-            bool landed = bgAirborne && along > clearanceThreshold && rig.Upright > .64f &&
-                (rig.FootGrounded(0, bgStage) || rig.FootGrounded(1, bgStage));
-            bgLandingTicks = landed ? bgLandingTicks + 1 : 0;
-            if (bgLandingTicks >= 6) bgJumped = true;
+            trainingAirborne |= (rig.FeetBottom > RunningCourse.HurdleHeight * .55f || rig.Position.y > rig.StandingHeight + .06f) && Mathf.Abs(along) < .65f;
+            bool landed = trainingAirborne && along > clearanceThreshold && rig.Upright > .64f &&
+                (rig.FootGrounded(0, arena) || rig.FootGrounded(1, arena));
+            trainingLandingTicks = landed ? trainingLandingTicks + 1 : 0;
         }
 
-        bool success = jumpTask ? bgJumped : Vector2.Distance(position, target) < .35f;
-        if (!bgStage.Fell && bgTicks < settings.steps && !success) return;
+        bool success = jumpTask ? trainingLandingTicks >= 6 : remaining < .35f;
+        bool finished = arena.Fell || trainingTicks >= settings.steps || success;
+        if (recording != null && (finished || trainingTicks % PreviewSampleTicks == 0))
+            rig.RecordPose(recording.Poses);
+        if (!finished) return;
 
-        bool epSuccess = !bgStage.Fell && success;
-        if (bgStage.Fell) bgReward += settings.fall;
+        bool epSuccess = !arena.Fell && success;
+        if (arena.Fell) trainingReward += settings.fall;
         else if (jumpTask && !epSuccess)
         {
-            if (bgStage.HurdleContact) bgReward += settings.fall * .25f;
-            if (bgAirborne && Horizontal(bgStage.Rig.Position).y > JumpDemoZ + .31f && bgStage.Rig.Upright <= .64f)
-                bgReward += settings.fall * .35f;
+            if (arena.HurdleContact) trainingReward += settings.fall * .25f;
+            if (trainingAirborne && position.y > JumpDemoZ + .31f && rig.Upright <= .64f)
+                trainingReward += settings.fall * .35f;
         }
-        if (epSuccess) bgReward += jumpTask ? settings.landing : 5f;
+        if (epSuccess) trainingReward += jumpTask ? settings.landing : 5f;
 
-        optimizer.Observe(bgReward);
-        reward = bgReward;
+        optimizer.Observe(trainingReward);
+        reward = trainingReward;
         episodes++;
         if (epSuccess) successes++;
-
-        // 백그라운드 학습이 목표 에피소드에 도달하면 남은 중간 장면을 기다리지 않고 즉시 최종 모델 시연으로 전환한다.
-        if (settings.episodes > 0 && episodes >= settings.episodes)
+        trainingEpisodeActive = false;
+        if (recording != null)
         {
-            var trained = BuildTrainedModel(CurrentChar);
-            models[(int)CurrentChar, (int)task] = trained;
-            StartTrainingFinalDemo(trained);
-            return;
-        }
-
-        var nextWeights = BeginBackgroundEpisode();
-        int nextEpNum = episodes + 1;
-        if (previewShown < maxPreviews && nextEpNum >= nextPreviewEpisode)
-        {
-            pendingPreviewWeights = (float[])nextWeights.Clone();
-            pendingPreviewEp = nextEpNum;
-            nextPreviewEpisode = nextEpNum + previewInterval;
+            if (pendingPreview == null && previewShown < maxPreviews) pendingPreview = recording;
+            recording = null;
         }
     }
 
@@ -1246,8 +1271,7 @@ public sealed class MotorSimulation : MonoBehaviour
     {
         string score = (run == RunKind.Training || run == RunKind.TrainingFinalDemo ||
                         (optimizer != null && run == RunKind.Idle && sources != null && sources.StartsWith("Unity")))
-            ? $"백그라운드 학습: 완료 {episodes} / {(settings.episodes == 0 ? "계속" : settings.episodes.ToString())}회  ·  성공 {successes}회  ·  정책 갱신 {optimizer.Pairs}회\n" +
-              $"화면 재생: {(run == RunKind.TrainingFinalDemo ? "최종 모델 결과 시연" : $"중간 장면 {previewShown}/{maxPreviews}회")}  ·  최근 보상 {reward:F2}\n"
+            ? $"{TrainingProgressStatus()}  ·  성공 {successes}회  ·  정책 갱신 {optimizer.Pairs}회  ·  최근 보상 {reward:F2}\n"
             : "";
         string jumpResult = stage != null && stage.HasHurdle
             ? (crossings.Count > 1
