@@ -2,6 +2,16 @@
 
 테크뇽과 사람(휴머노이드) 두 캐릭터의 걷기·점프를 Unity 물리로 학습시키고, 연속 좌표 길찾기 AI(Q-learning·DQN·REINFORCE) 및 일반 탐색 경로와 결합해 사용자 편집이 가능한 장애물 코스를 완주하는 프로젝트입니다.
 
+## Windows 실행 파일로 실행
+
+Windows 64비트용 실행 패키지입니다. Unity Hub나 Unity 에디터를 설치하지 않아도 실행할 수 있습니다.
+
+1. [Technyong-Windows-x64.zip](Technyong-Windows-x64.zip)을 다운로드합니다. GitHub 파일 화면이 열리면 **Download**를 누릅니다.
+2. ZIP 파일을 원하는 폴더에 **모두 압축 해제**합니다. 압축을 푼 폴더에서 **Technyong.exe**를 실행합니다. 실행 파일과 `Technyong_Data` 폴더, 함께 풀린 DLL은 같은 폴더에 둡니다.
+3. 시작 화면에서 **Start**를 누르고 캐릭터를 선택합니다. 처음 실행한다면 **최종 장애물 달리기**에서 기본 설정으로 **최종 달리기 실행**을 누르면 코스 완주 흐름을 볼 수 있습니다. [화면별 사용법](#실제-실행-화면으로-따라-하기)
+
+이 프로젝트 폴더에 빌드가 이미 있다면 `WindowsBuild/Technyong.exe`를 바로 실행할 수 있습니다.
+
 ## Unity에서 실행
 
 1. Unity Hub에서 `opensource` 프로젝트를 열고 **Unity 6000.6.11f1**을 사용합니다.
@@ -145,3 +155,24 @@
 ## 테스트 결과 및 프로젝트 보고서
 
 프로젝트 제작 배경, 기존 시뮬레이션과의 차별점, 그리고 Unity 6000.6.11f1 Windows 64비트 빌드 기준 전체 E2E 검증 결과(42/42 통과, 최종 장애물 달리기 20/20 전 조합 완주 결과표)는 [report-readme.md](report-readme.md)에 정리되어 있습니다.
+
+
+## 출처 및 라이선스
+
+### 사용한 템플릿과 패키지
+
+- 저장소의 [`.gitattributes`](.gitattributes)는 [gitattributes/gitattributes의 Unity 템플릿](https://github.com/gitattributes/gitattributes/blob/master/Unity.gitattributes)을 사용합니다. 원본은 MIT License이며 저작권자는 Alexander Karatarakis입니다. [원본 라이선스 전문](https://github.com/gitattributes/gitattributes/blob/master/LICENSE)
+- `.gitignore`는 GitHub의 Unity 템플릿을 출처로 표시하며 CC0-1.0으로 제공됩니다. [원본](https://github.com/github/gitignore/blob/main/Unity.gitignore) · [CC0 전문](https://creativecommons.org/publicdomain/zero/1.0/legalcode)
+- Unity 에디터 6000.6.11f1과 프로젝트 템플릿의 `Assets/TutorialInfo` 파일 및 URP 아이콘이 포함됩니다. 이 파일들에서 별도의 라이선스 전문은 확인되지 않았습니다. [Unity 이용약관](https://unity.com/legal/terms-of-service)
+- 직접 지정한 Input System 1.20.1, Universal RP 17.6.0, uGUI 2.6.0은 **Unity Companion License**입니다. JetBrains Rider Editor 3.1.0과 Visual Studio Editor 2.0.28은 **MIT License**, Unity Version Control 2.14.0은 **Unity Package Distribution License**, AI Assistant 2.22.0-pre.2·AI Inference 2.6.1·Pipeline 1.0.1은 **Unity 이용약관**을 명시합니다. [Unity Companion License](https://unity.com/legal/licenses/unity-companion-license) · [Unity Package Distribution License](https://unity.com/legal/licenses/unity-package-distribution-license)
+- 설치된 패키지의 제3자 고지에는 URP의 NVIDIA FXAA, Render Pipelines Core의 Bullet Physics·RadeonRays·Sobol sampler, AI Inference의 Google.Protobuf·ONNX·MSAGL, Visual Studio Editor의 VSWhere·EnvDTE, Mono.Cecil 및 Newtonsoft.Json 등이 포함됩니다. 저작권 고지와 라이선스 전문은 설치된 패키지의 `LICENSE.md`와 `Third Party Notices.md`에 있습니다. 전체 직접·간접 의존성의 버전은 [packages-lock.json](Packages/packages-lock.json)에 기록되어 있습니다.
+- 프로젝트 자체 제작 코드는 과제 제출용이며, 저작권자의 사전 허가 없이 외부에서 사용·복제·수정·배포할 수 없습니다. Unity 패키지와 기타 제3자 구성요소에는 각 구성요소의 라이선스가 적용됩니다.
+### 알고리즘 관련 참고 문헌
+
+다음 문헌은 구현된 알고리즘의 이론을 이해하기 위한 참고 자료입니다. 각 구현은 해당 논문의 기본 알고리즘을 프로젝트 환경에 맞게 변경한 부분이 있습니다.
+
+- Q-learning — Watkins와 Dayan, “Q-learning” (1992). [논문](https://doi.org/10.1007/BF00992698)
+- DQN — Mnih 외, “Human-level control through deep reinforcement learning” (2015). [논문](https://doi.org/10.1038/nature14236)
+- Double DQN — van Hasselt, Guez와 Silver, “Deep Reinforcement Learning with Double Q-learning” (2016). [논문](https://doi.org/10.1609/aaai.v30i1.10295)
+- REINFORCE — Williams, “Simple statistical gradient-following algorithms for connectionist reinforcement learning” (1992). 프로젝트의 해당 구현은 Actor-Critic과 추가적인 학습 기법을 결합합니다. [논문](https://doi.org/10.1007/BF00992696)
+- 진화 전략 — Salimans 외, “Evolution Strategies as a Scalable Alternative to Reinforcement Learning” (2017). 걷기·점프 정책은 쌍대 노이즈를 이용한 진화 전략으로 학습합니다. [논문](https://arxiv.org/abs/1703.03864)
