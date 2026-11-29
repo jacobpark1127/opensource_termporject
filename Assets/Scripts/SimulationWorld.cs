@@ -8,15 +8,18 @@ public sealed class SimulationWorld : MonoBehaviour
     readonly List<Material> materials = new List<Material>();
     readonly List<BoxCollider> obstacleHits = new List<BoxCollider>();
     readonly List<Transform> obstacleViews = new List<Transform>();
-    Material floorMaterial, borderMaterial, wallMaterial, wooden, column, rock, metal;
+    GameObject technyongPrefab;
+    CharacterKind currentCharacter;
+    Material floorMaterial, borderMaterial, wallMaterial, wooden, column, rock, hurdleMaterial, metal;
     Transform character, floor, start, goal;
     Transform[] edges;
     LineRenderer beforeLine, resultLine, selectionLine;
     Shader surfaceShader, litShader;
     public MapCamera CameraControl { get; private set; }
 
-    public void Build(GameObject prefab, Shader boardShader)
+    public void Build(GameObject prefab, Shader boardShader, CharacterKind initialCharacter = CharacterKind.Technyong)
     {
+        technyongPrefab = prefab;
         surfaceShader = boardShader != null ? boardShader : Shader.Find("Universal Render Pipeline/Unlit");
         litShader = Shader.Find("Universal Render Pipeline/Lit");
         if (litShader == null && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null)
@@ -31,6 +34,7 @@ public sealed class SimulationWorld : MonoBehaviour
         wooden = MaterialFor(new Color(.70f, .41f, .23f), true);
         column = MaterialFor(new Color(.43f, .34f, .57f), true);
         rock = MaterialFor(new Color(.41f, .44f, .49f), true);
+        hurdleMaterial = MaterialFor(new Color(.95f, .48f, .19f), true);
         metal = MaterialFor(new Color(.25f, .26f, .31f), true);
         floor = Primitive(PrimitiveType.Cube, "Continuous floor", transform, Vector3.zero, Vector3.one, floorMaterial);
         edges = new Transform[4];
@@ -39,14 +43,23 @@ public sealed class SimulationWorld : MonoBehaviour
         start = MakeMarker("Start marker", new Color(.23f, .90f, .64f));
         goal = MakeMarker("Goal marker", new Color(1f, .50f, .27f));
 
-        character = new GameObject("테크뇽").transform;
-        character.SetParent(transform, false);
-        if (prefab != null) Instantiate(prefab, character, false);
-        else character.gameObject.AddComponent<TechnyongCharacter>();
+        SetCharacterKind(initialCharacter);
 
         beforeLine = MakeLine("Before training", new Color(.26f, .78f, 1f), .044f);
         resultLine = MakeLine("Current route", new Color(1f, .38f, .65f), .062f);
         selectionLine = MakeLine("Selected footprint", new Color(1f, .83f, .35f), .052f);
+    }
+
+    public void SetCharacterKind(CharacterKind kind)
+    {
+        currentCharacter = kind;
+        Vector3 prevPos = character != null ? character.position : Vector3.zero;
+        Quaternion prevRot = character != null ? character.rotation : Quaternion.Euler(0, 155, 0);
+        if (character != null) Destroy(character.gameObject);
+        character = new GameObject(kind == CharacterKind.Human ? "사람" : "테크뇽").transform;
+        character.SetParent(transform, false);
+        TechnyongCharacter.CreateAvatar(kind, technyongPrefab, character);
+        character.SetPositionAndRotation(prevPos, prevRot);
     }
 
     Material MaterialFor(Color color, bool lit = false)
@@ -154,6 +167,11 @@ public sealed class SimulationWorld : MonoBehaviour
                     Primitive(PrimitiveType.Cylinder, "Column rim", root, new Vector3(0, y, 0),
                         new Vector3(size.x, .07f * item.Scale, size.y), metal);
                 break;
+            case ObstacleKind.Hurdle:
+                height = RunningCourse.HurdleHeight;
+                Primitive(PrimitiveType.Cube, "Hurdle", root, new Vector3(0, height / 2, 0),
+                    new Vector3(size.x, height, size.y), hurdleMaterial);
+                break;
             default:
                 height = .76f * item.Scale;
                 Primitive(PrimitiveType.Sphere, "Rock body", root, new Vector3(0, height * .41f, 0),
@@ -203,6 +221,14 @@ public sealed class SimulationWorld : MonoBehaviour
 
     public void Place(Vector2 point) =>
         character.SetPositionAndRotation(ContinuousMap.World(point), Quaternion.Euler(0, 155, 0));
+
+    public void PlaceFacing(Vector2 point, Vector2 direction)
+    {
+        Quaternion rot = direction.sqrMagnitude > .0001f
+            ? Quaternion.LookRotation(new Vector3(direction.x, 0f, direction.y), Vector3.up)
+            : character.rotation;
+        character.SetPositionAndRotation(ContinuousMap.World(point), rot);
+    }
 
     public void DrawPaths(IReadOnlyList<Vector2> before, IReadOnlyList<Vector2> result)
     {

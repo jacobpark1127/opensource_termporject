@@ -9,17 +9,64 @@ public sealed class LearningSettings
     public float GoalReward, CollisionPenalty, MoveReward, LearningRate, Epsilon, MinEpsilon, EpsilonDecay;
     public int Episodes, MaxSteps;
     public float[] InitialParameters;
+
+    public static LearningSettings Recommended(LearningMethod method)
+    {
+        switch (method)
+        {
+            case LearningMethod.QLearning:
+                return new LearningSettings
+                {
+                    GoalReward = 30f,
+                    CollisionPenalty = -2.5f,
+                    MoveReward = -.04f,
+                    Episodes = 700,
+                    MaxSteps = 220,
+                    LearningRate = .45f,
+                    Epsilon = 1f,
+                    MinEpsilon = .02f,
+                    EpsilonDecay = .993f
+                };
+            case LearningMethod.Dqn:
+                return new LearningSettings
+                {
+                    GoalReward = 35f,
+                    CollisionPenalty = -2.2f,
+                    MoveReward = -.03f,
+                    Episodes = 800,
+                    MaxSteps = 240,
+                    LearningRate = .009f,
+                    Epsilon = 1f,
+                    MinEpsilon = .01f,
+                    EpsilonDecay = .994f
+                };
+            default: // REINFORCE
+                return new LearningSettings
+                {
+                    GoalReward = 40f,
+                    CollisionPenalty = -2.0f,
+                    MoveReward = -.02f,
+                    Episodes = 900,
+                    MaxSteps = 240,
+                    LearningRate = .009f,
+                    Epsilon = 1f,
+                    MinEpsilon = .02f,
+                    EpsilonDecay = .9945f
+                };
+        }
+    }
 }
 
 public readonly struct PolicyState
 {
-    public readonly int Bin;
+    public readonly int Bin, FineBin;
     public readonly float Bearing;
     public readonly float[] Features;
 
-    public PolicyState(int bin, float bearing, float[] features)
+    public PolicyState(int bin, int fineBin, float bearing, float[] features)
     {
         Bin = bin;
+        FineBin = fineBin;
         Bearing = bearing;
         Features = features;
     }
@@ -63,7 +110,7 @@ public abstract class LearningPolicy
         random = random ?? new System.Random();
         switch (method)
         {
-            case LearningMethod.QLearning: return new TabularPolicy(settings, random, map.BinCount);
+            case LearningMethod.QLearning: return new TabularPolicy(settings, random, map.FineBinCount);
             case LearningMethod.Dqn: return new DqnTrainer(settings, random);
             default: return new ReinforcePolicy(settings, random);
         }
@@ -72,12 +119,29 @@ public abstract class LearningPolicy
 
 sealed class TabularPolicy : LearningPolicy
 {
+    struct StepRecord
+    {
+        public int StateBin, NextBin, Choice;
+        public float Reward;
+        public bool Terminal;
+    }
+
     readonly float[][] values;
+    readonly int[][] visits;
+    readonly List<StepRecord> episode = new List<StepRecord>();
+    bool epReached;
+
+    public int Bins => values.Length;
 
     public TabularPolicy(LearningSettings settings, System.Random random, int bins) : base(settings, random)
     {
         values = new float[bins][];
-        for (int i = 0; i < values.Length; i++) values[i] = new float[ContinuousMap.ActionCount];
+        visits = new int[bins][];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = new float[ContinuousMap.ActionCount];
+            visits[i] = new int[ContinuousMap.ActionCount];
+        }
     }
 
     public float[] Export()
@@ -93,109 +157,223 @@ sealed class TabularPolicy : LearningPolicy
         for (int i = 0; i < values.Length; i++)
             Array.Copy(weights, i * ContinuousMap.ActionCount, values[i], 0, ContinuousMap.ActionCount);
     }
+
     public override Steering Choose(PolicyState state, bool explore)
     {
         int action = explore && Random.NextDouble() < Epsilon
-            ? Random.Next(ContinuousMap.ActionCount) : QNetwork.ArgMax(values[state.Bin]);
+            ? Random.Next(ContinuousMap.ActionCount) : QNetwork.ArgMax(values[state.FineBin]);
         return new Steering(action, ContinuousMap.RelativeAngle(state.Bearing, action));
     }
 
     public override void Observe(PolicyState state, Steering action, float reward, PolicyState next, bool terminal)
     {
-        var current = values[state.Bin];
-        float target = reward + (terminal ? 0f : Discount * values[next.Bin][QNetwork.ArgMax(values[next.Bin])]);
-        current[action.Choice] += Settings.LearningRate * (target - current[action.Choice]);
+        if (terminal && reward > 10f) epReached = true;
+        int visit = ++visits[state.FineBin][action.Choice];
+        UpdateCell(state.FineBin, action.Choice, reward, next.FineBin, terminal, 1f, visit);
+        episode.Add(new StepRecord
+        {
+            StateBin = state.FineBin, NextBin = next.FineBin, Choice = action.Choice, Reward = reward, Terminal = terminal
+        });
+    }
+
+    void UpdateCell(int bin, int choice, float reward, int nextBin, bool terminal, float scale, int visit)
+    {
+        var current = values[bin];
+        float alpha = scale * Mathf.Max(.06f, Settings.LearningRate / (1f + .025f * visit));
+        float target = reward + (terminal || (reward < 0f && nextBin == bin) ? 0f : Discount * values[nextBin][QNetwork.ArgMax(values[nextBin])]);
+        current[choice] += alpha * (target - current[choice]);
+    }
+
+    public override void EndEpisode()
+    {
+        // 에피소드 역방향 백업으로 목표 도달 보상을 시작 지점까지 빠르게 전파한다.
+        float scale = epReached ? 1f : .4f;
+        for (int i = episode.Count - 1; i >= 0; i--)
+        {
+            var step = episode[i];
+            UpdateCell(step.StateBin, step.Choice, step.Reward, step.NextBin, step.Terminal, scale, visits[step.StateBin][step.Choice]);
+        }
+        episode.Clear();
+        epReached = false;
+        base.EndEpisode();
     }
 }
 
 sealed class ReinforcePolicy : LearningPolicy
 {
-    const int Components = QNetwork.Output / 2;
-    const float Noise = .45f;
+    const int Actions = QNetwork.Output, ReplayCap = 4000, GoalCap = 1024, Batch = 16;
+    const float PolyakTau = .02f, PolicyTau = .08f, SilWeight = .15f;
     struct Sample
     {
-        public float[] State;
-        public Steering Action;
+        public float[] State, Next;
+        public int Choice;
         public float Reward;
+        public bool Terminal;
     }
 
     readonly List<Sample> trajectory = new List<Sample>();
-    readonly float[] probabilities = new float[Components];
-    readonly float[] outputGradient = new float[QNetwork.Output];
+    readonly Sample[] replay = new Sample[ReplayCap];
+    readonly Sample[] goalReplay = new Sample[GoalCap];
+    readonly QNetwork critic, targetCritic;
+    readonly float[] probabilities = new float[Actions];
+    readonly float[] targetProbs = new float[Actions];
+    readonly float[] criticGrad = new float[Actions];
+    readonly float[] actorGrad = new float[Actions];
     readonly float[] gradient = new float[QNetwork.ParameterCount];
+    readonly float[] actorParamGrad = new float[QNetwork.ParameterCount];
+    int replayCount, replayCursor, goalCount, goalCursor, stepCount, observeCount, bestGoalSteps = int.MaxValue;
     public override QNetwork Network { get; }
 
-    public ReinforcePolicy(LearningSettings settings, System.Random random) : base(settings, random) =>
-        Network = new QNetwork(random, settings.InitialParameters);
-
-    int Softmax(float[] scores)
+    public ReinforcePolicy(LearningSettings settings, System.Random random) : base(settings, random)
     {
-        int best = QNetwork.ArgMax(scores, Components);
-        float total = 0f;
-        for (int i = 0; i < Components; i++)
-        {
-            probabilities[i] = Mathf.Exp(scores[i] - scores[best]);
-            total += probabilities[i];
-        }
-        for (int i = 0; i < Components; i++) probabilities[i] /= total;
-        return best;
+        Network = new QNetwork(random, settings.InitialParameters);
+        critic = new QNetwork(random);
+        targetCritic = new QNetwork(random, critic.Parameters);
     }
 
-    static float Mean(int component, float squashed) => component * Mathf.PI * .5f + Mathf.PI * squashed;
+    int Softmax(float[] scores, float temp = 1f)
+    {
+        int best = QNetwork.ArgMax(scores, Actions);
+        float total = 0f;
+        for (int i = 0; i < Actions; i++)
+        {
+            probabilities[i] = Mathf.Exp(Mathf.Clamp((scores[i] - scores[best]) / temp, -12f, 0f));
+            total += probabilities[i];
+        }
+        for (int i = 0; i < Actions; i++)
+            probabilities[i] /= total;
+        return best;
+    }
 
     public override Steering Choose(PolicyState state, bool explore)
     {
         var scores = Network.Predict(state.Features);
-        int choice = Softmax(scores);
-        if (explore)
+        int choice;
+        if (!explore)
         {
+            choice = QNetwork.ArgMaxValid(scores, state.Features, Actions);
+        }
+        else if (Random.NextDouble() < Epsilon)
+        {
+            choice = Random.Next(Actions);
+        }
+        else
+        {
+            Softmax(scores, .35f);
             double draw = Random.NextDouble();
-            for (choice = 0; choice < Components - 1; choice++)
+            for (choice = 0; choice < Actions - 1; choice++)
             {
                 draw -= probabilities[choice];
                 if (draw < 0) break;
             }
         }
-        float offset = Mean(choice, (float)Math.Tanh(scores[Components + choice]));
-        if (explore)
-        {
-            // 혼합 정규분포에서 연속 각도를 뽑는다. 잠재 표본은 정책 기울기에 사용한다.
-            double magnitude = Math.Sqrt(-2 * Math.Log(1 - Random.NextDouble()));
-            offset += Noise * (float)(magnitude * Math.Cos(2 * Math.PI * Random.NextDouble()));
-        }
-        return new Steering(choice, state.Bearing + offset, offset);
+        return new Steering(choice, ContinuousMap.RelativeAngle(state.Bearing, choice));
     }
 
-    public override void Observe(PolicyState state, Steering action, float reward, PolicyState next, bool terminal) =>
-        trajectory.Add(new Sample { State = state.Features, Action = action, Reward = reward });
+    public override void Observe(PolicyState state, Steering action, float reward, PolicyState next, bool terminal)
+    {
+        var item = new Sample
+        {
+            State = state.Features, Next = next.Features, Choice = action.Choice,
+            Reward = reward, Terminal = terminal
+        };
+        trajectory.Add(item);
+        replay[replayCursor] = item;
+        replayCursor = (replayCursor + 1) % ReplayCap;
+        if (replayCount < ReplayCap) replayCount++;
+
+        int goalSlack = goalCount >= 200 ? 6 : 14;
+        if (terminal && reward > 10f && (bestGoalSteps == int.MaxValue || trajectory.Count <= bestGoalSteps + goalSlack))
+        {
+            if (trajectory.Count < bestGoalSteps) bestGoalSteps = trajectory.Count;
+            for (int i = 0; i < trajectory.Count; i++)
+            {
+                goalReplay[goalCursor] = trajectory[i];
+                goalCursor = (goalCursor + 1) % GoalCap;
+                if (goalCount < GoalCap) goalCount++;
+            }
+        }
+
+        observeCount++;
+        if (replayCount < Batch || (observeCount & 1) != 0) return;
+
+        // Actor-Critic + Self-Imitation 기반 볼츠만 KL 정책 증류.
+        stepCount++;
+        float lr = Settings.LearningRate / (1f + stepCount * .00006f);
+        Array.Clear(gradient, 0, gradient.Length);
+        Array.Clear(actorParamGrad, 0, actorParamGrad.Length);
+        int goalMix = goalCount > 0 ? 5 : 0;
+        for (int k = 0; k < Batch; k++)
+        {
+            bool fromGoal = k < goalMix;
+            var sm = fromGoal ? goalReplay[Random.Next(goalCount)] : replay[Random.Next(replayCount)];
+            float expected = sm.Reward;
+            if (!sm.Terminal)
+            {
+                int bestNext = QNetwork.ArgMax(critic.Predict(sm.Next), Actions);
+                expected += Discount * targetCritic.Predict(sm.Next)[bestNext];
+            }
+            var qVals = critic.Predict(sm.State);
+            criticGrad[sm.Choice] = Mathf.Clamp(qVals[sm.Choice] - expected, -4f, 4f);
+            critic.AccumulateGradient(sm.State, criticGrad, gradient);
+            criticGrad[sm.Choice] = 0f;
+
+            var tVals = targetCritic.Predict(sm.State);
+            var scores = Network.Predict(sm.State);
+            Softmax(scores);
+            float maxQ = tVals[QNetwork.ArgMax(tVals, Actions)];
+            float sumExp = 0f;
+            for (int a = 0; a < Actions; a++)
+            {
+                targetProbs[a] = Mathf.Exp(Mathf.Clamp((tVals[a] - maxQ) / PolicyTau, -12f, 0f));
+                sumExp += targetProbs[a];
+            }
+            float sil = fromGoal ? SilWeight : 0f;
+            for (int a = 0; a < Actions; a++)
+            {
+                float target = (1f - sil) * (targetProbs[a] / sumExp) + (a == sm.Choice ? sil : 0f);
+                actorGrad[a] = probabilities[a] - target;
+            }
+            Network.AccumulateGradient(sm.State, actorGrad, actorParamGrad);
+        }
+        critic.ApplyGradient(gradient, lr, Batch);
+        for (int p = 0; p < QNetwork.ParameterCount; p++)
+            targetCritic.Parameters[p] += PolyakTau * (critic.Parameters[p] - targetCritic.Parameters[p]);
+        Network.ApplyGradient(actorParamGrad, lr * 1.5f, Batch);
+    }
 
     public override void EndEpisode()
     {
-        if (trajectory.Count == 0) return;
-        Array.Clear(gradient, 0, gradient.Length);
-        float returns = 0f;
-        float weight = Mathf.Pow(Discount, trajectory.Count - 1);
-        for (int i = trajectory.Count - 1; i >= 0; i--)
+        if (goalCount > 0)
         {
-            var sample = trajectory[i];
-            returns = sample.Reward + Discount * returns;
-            var scores = Network.Predict(sample.State);
-            Softmax(scores);
-            int component = sample.Action.Choice;
-            float squashed = (float)Math.Tanh(scores[Components + component]);
-            for (int a = 0; a < Components; a++)
-                outputGradient[a] = (probabilities[a] - (a == component ? 1f : 0f)) * returns * weight;
-
-            int meanOutput = Components + component;
-            float error = Mean(component, squashed) - sample.Action.Latent;
-            outputGradient[meanOutput] = error * Mathf.PI * (1f - squashed * squashed)
-                / (Noise * Noise) * returns * weight;
-            Network.AccumulateGradient(sample.State, outputGradient, gradient);
-            outputGradient[meanOutput] = 0f;
-            weight /= Discount;
+            float lr = Settings.LearningRate / (1f + stepCount * .00006f);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                Array.Clear(actorParamGrad, 0, actorParamGrad.Length);
+                for (int k = 0; k < 16; k++)
+                {
+                    var sm = goalReplay[Random.Next(goalCount)];
+                    var tVals = targetCritic.Predict(sm.State);
+                    var scores = Network.Predict(sm.State);
+                    Softmax(scores);
+                    float maxQ = tVals[QNetwork.ArgMax(tVals, Actions)];
+                    float sumExp = 0f;
+                    for (int a = 0; a < Actions; a++)
+                    {
+                        targetProbs[a] = Mathf.Exp(Mathf.Clamp((tVals[a] - maxQ) / .06f, -12f, 0f));
+                        sumExp += targetProbs[a];
+                    }
+                    for (int a = 0; a < Actions; a++)
+                    {
+                        float target = (1f - SilWeight) * (targetProbs[a] / sumExp) + (a == sm.Choice ? SilWeight : 0f);
+                        actorGrad[a] = probabilities[a] - target;
+                    }
+                    Network.AccumulateGradient(sm.State, actorGrad, actorParamGrad);
+                }
+                Network.ApplyGradient(actorParamGrad, lr, 16);
+            }
         }
-        Network.ApplyGradient(gradient, Settings.LearningRate, trajectory.Count);
         trajectory.Clear();
+        base.EndEpisode();
     }
 }
-

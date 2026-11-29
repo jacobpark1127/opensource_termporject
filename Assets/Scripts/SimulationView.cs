@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem.UI;
@@ -9,23 +10,35 @@ public sealed partial class SimulationView
 {
     public static readonly string[] LearningNames = { "Q-learning", "DQN", "REINFORCE" };
     public static readonly string[] SearchNames = { "다익스트라", "DFS", "BFS", "A*" };
-    readonly Color ink = new Color(.91f, .95f, .99f);
-    readonly Color muted = new Color(.67f, .76f, .85f);
-    readonly Color surface = new Color(.09f, .13f, .20f);
-    readonly Color button = new Color(.16f, .23f, .33f);
-    readonly Color accent = new Color(.16f, .52f, .46f);
+    readonly Color ink = UiKit.Ink;
+    readonly Color muted = UiKit.Muted;
+    readonly Color surface = UiKit.PanelBg;
+    readonly Color button = UiKit.ButtonBg;
+    readonly Color accent = UiKit.Accent;
     readonly Font font;
-    readonly RectTransform home, settings, run, mapForm, algorithmForm, cameraToolbar, trainingPanel, resultsScroll;
+    readonly SimulationApp app;
+    readonly RectTransform home, characterSelect, settings, run, mapForm, algorithmForm, cameraToolbar, trainingPanel, resultsScroll;
+    readonly RectTransform topHud, hudStatusBox;
+    readonly Text hudBadge, hudDetail;
+    readonly UiKit.ProgressBar hudProgressBar, navProgressBar;
+    readonly Text navProgressLabel;
     readonly Text settingsStatus, runStatus, result, comparison, history, weightsBefore, weightsAfter, speedLabel, algorithmHint;
     readonly Slider speedSlider, trainingSlider;
     readonly Text trainingSpeedLabel;
-    readonly Button pause;
+    readonly Button pause, reopenPanel, hudSettingsBtn;
     readonly Button[] settingsTabs, mapTools, obstacleKinds, playbackChoices;
     readonly RectTransform ai, search, epsilon, network, manual, aiResult, weights;
     readonly Button[] methods, learning, searches, initialization;
     readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights;
     readonly Dictionary<string, InputField> inputs = new Dictionary<string, InputField>();
-    readonly string[] learningRates = { "0.15", "0.005", "0.02" };
+    readonly LearningSettings[] navPresets = new LearningSettings[3];
+    readonly TooltipController tooltip;
+    readonly CharacterPreviewStudio previewStudio;
+    readonly CharacterSelectCardFx technyongSelectCard, humanSelectCard;
+    readonly Image charSelectBackdrop;
+    readonly Button charSelectBackBtn;
+    bool characterSelectLocked, characterSelectOverlayMode;
+    RectTransform activeSidePanel;
     public bool UsesLearning { get; private set; } = true;
     public LearningMethod Learning { get; private set; } = LearningMethod.Dqn;
     public SearchMethod Search { get; private set; }
@@ -34,12 +47,19 @@ public sealed partial class SimulationView
     public float TrainingSpeed => trainingSlider.value;
     public bool Manual { get; private set; }
     public float Speed => speedSlider.value;
+    public bool PanelCollapsed { get; private set; }
     public InputField Parameters { get; }
+    public TooltipController Tooltip => tooltip;
 
     public SimulationView(SimulationApp app, MotorSimulation motor)
     {
+        this.app = app;
+        for (int i = 0; i < navPresets.Length; i++)
+            navPresets[i] = LearningSettings.Recommended((LearningMethod)i);
+
+        // 고해상도 동적 폰트(2x SSAA와 결합해 모든 해상도에서 한글·영문·숫자를 선명하게 렌더링)
         font = Font.CreateDynamicFontFromOSFont(
-            new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "Arial" }, 16);
+            new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "Arial" }, 32);
         if (font == null) font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
         if (EventSystem.current == null)
@@ -54,167 +74,339 @@ public sealed partial class SimulationView
         var scaler = canvas.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1440, 900);
-        scaler.matchWidthOrHeight = 0f;
+        scaler.matchWidthOrHeight = .5f;
 
         var root = (RectTransform)canvas.transform;
-        home = Box(root, "Start screen", new Color(.05f, .09f, .14f));
+        tooltip = canvas.AddComponent<TooltipController>();
+        tooltip.Initialize(root, font);
+        previewStudio = canvas.AddComponent<CharacterPreviewStudio>();
+        previewStudio.Initialize(app.CharacterPrefab);
+
+        // ===== 1. 시작 화면 =====
+        home = Box(root, "Start screen", UiKit.Backdrop);
         Fill(home);
-        var card = Box(home, "Start card", surface);
-        card.anchorMin = card.anchorMax = new Vector2(.5f, .5f);
-        card.sizeDelta = new Vector2(590, 210);
-        Vertical(card, 20, 24);
-        Label(card, "테크뇽 AI 학습 시뮬레이터", 38, 62).alignment = TextAnchor.MiddleCenter;
-        MakeButton(card, "Start", app.OpenMenu, true, 52);
+        var card = RoundedBox(home, "Start card", UiKit.PanelBg);
+        UiKit.AddBorder(card, UiKit.CardBorder);
+        Center(card, new Vector2(520, 0), autoHeight: true);
+        Vertical(card, 14, 36, centered: true);
+        Label(card, "테크뇽 AI 학습 시뮬레이터", 30, 42, ink, TextAnchor.MiddleCenter, bold: true);
+        Label(card, "강화학습 길찾기, 물리 관절 걷기·점프 학습, 장애물 코스를\nUnity 3D 환경에서 직접 실험할 수 있습니다.", 14, 0, muted, TextAnchor.MiddleCenter, lineSpacing: 1.3f);
+        UiKit.AddSpacer(card, 2);
+        UiKit.AddDivider(card);
+        UiKit.AddSpacer(card, 2);
+        MakeButton(card, "Start", app.OpenCharacterSelect, true, 46);
 
+        // ===== 2. 캐릭터 선택창 (실시간 3D 회전 프리뷰 + 호버 반짝임 + 클릭 선택 연출) =====
+        characterSelect = Box(root, "Character select", UiKit.Backdrop);
+        charSelectBackdrop = characterSelect.GetComponent<Image>();
+        Fill(characterSelect);
+        var charCard = RoundedBox(characterSelect, "Character card", UiKit.PanelBg);
+        UiKit.AddBorder(charCard, UiKit.CardBorder);
+        Center(charCard, new Vector2(736, 0), autoHeight: true);
+        Vertical(charCard, 20, 34, centered: true);
+        Label(charCard, "캐릭터 선택창", 28, 38, ink, TextAnchor.MiddleCenter, bold: true);
+
+        var charRow = Row(charCard, 24, forceExpandHeight: true);
+        technyongSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Technyong, "테크뇽", previewStudio.TechnyongTexture);
+        humanSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Human, "사람모델", previewStudio.HumanTexture);
+
+        var backRow = Rect(charCard, "BackButtonRow");
+        var backHlg = backRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        backHlg.childAlignment = TextAnchor.MiddleCenter;
+        backHlg.childControlWidth = backHlg.childControlHeight = true;
+        backHlg.childForceExpandWidth = backHlg.childForceExpandHeight = false;
+        charSelectBackBtn = MakeButton(backRow, "시작 화면", () =>
+        {
+            if (characterSelectLocked) return;
+            if (characterSelectOverlayMode) CloseCharacterSelectOverlay();
+            else app.OpenHome();
+        }, false, 38);
+        var backLe = charSelectBackBtn.GetComponent<LayoutElement>();
+        backLe.minWidth = backLe.preferredWidth = 200f;
+        backLe.flexibleWidth = 0f;
+        characterSelect.gameObject.SetActive(false);
+
+        // ===== 3. 길찾기 설정 패널 =====
         settings = Side(root, "Settings");
-        var settingsHead = Region(settings, "Settings header", 1f, 1f, 14, -116, -14, -14);
-        Vertical(settingsHead, 4);
-        Label(settingsHead, "길찾기 학습 및 알고리즘", 27, 34);
+        var settingsHead = Region(settings, "Settings header", 1f, 1f, 14, -138, -14, -12);
+        Vertical(settingsHead, 7);
+        MakePanelTitleRow(settingsHead, "길찾기 학습 및 알고리즘", out _);
         NavigationButtons(settingsHead, app);
+        settingsTabs = Choices(settingsHead, new[] { "맵 편집", "알고리즘 설정" }, index => SelectPage(index == 0), segmented: true);
+        AddHeaderRule(settings, 140f);
 
-        settingsTabs = Choices(settingsHead, new[] { "맵 편집", "알고리즘 설정" }, index => SelectPage(index == 0));
-        mapForm = Scroll(settings, "Map editor", 118, 132);
-        var dimensions = Row(mapForm);
+        mapForm = Scroll(settings, "Map editor", 104, 142);
+        var mapSizeBlock = SectionBlock(mapForm, "맵 크기 및 프리셋", first: true);
+        var dimensions = Row(mapSizeBlock, 8);
         Field(Group(dimensions, "Width"), "width", "가로 (6~32)", "8");
         Field(Group(dimensions, "Depth"), "depth", "세로 (6~32)", "8");
-        MakeButton(mapForm, "크기 적용 · 빈 맵 만들기", app.ApplyMapSize);
-        Label(mapForm, "크기 적용과 예시 맵 열기는 현재 편집을 바꿉니다.", 14, 30, muted);
-        var examples = Row(mapForm);
+        MakeButton(mapSizeBlock, "크기 적용 · 빈 맵 만들기", app.ApplyMapSize);
+        Label(mapSizeBlock, "크기 적용과 예시 맵 열기는 현재 편집을 대체합니다.", 12, 0, muted);
+        var examples = Row(mapSizeBlock, 6);
         MakeButton(examples, "갈림길 미로", () => app.LoadExample(false));
         MakeButton(examples, "경로 없는 맵", () => app.LoadExample(true));
         MakeButton(examples, "달리기 코스", app.LoadCourseMap);
-        var maps = Row(mapForm);
+        var maps = Row(mapSizeBlock, 6);
         MakeButton(maps, "맵 저장", app.SaveMap);
         MakeButton(maps, "맵 불러오기", app.LoadMap);
 
-        Label(mapForm, "장애물 편집", 18, 26);
-        mapTools = Choices(mapForm, new[] { "선택", "배치", "이동", "출발지", "목적지" },
-            index => app.SelectTool((MapTool)index));
-        obstacleKinds = Choices(mapForm, new[] { "벽", "상자", "기둥", "바위" }, index => app.SelectKind((ObstacleKind)index));
-        var adjustments = Row(mapForm);
+        var mapEditBlock = SectionBlock(mapForm, "장애물 및 지점 편집");
+        mapTools = Choices(mapEditBlock, new[] { "선택", "배치", "이동", "출발지", "목적지" },
+            index => app.SelectTool((MapTool)index), segmented: true);
+        obstacleKinds = Choices(mapEditBlock, new[] { "벽", "상자", "기둥", "바위" }, index => app.SelectKind((ObstacleKind)index));
+        var adjustments = Row(mapEditBlock, 6);
         MakeButton(adjustments, "−15°", () => app.RotateObstacle(-15));
         MakeButton(adjustments, "+15°", () => app.RotateObstacle(15));
         MakeButton(adjustments, "삭제", app.DeleteObstacle);
-        var scaleRow = Row(mapForm);
+        var scaleRow = Row(mapEditBlock, 8);
+        scaleRow.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.LowerLeft;
         Field(Group(scaleRow, "Scale"), "scale", "선택한 장애물 배율 (0.5~2)", "1");
-        MakeButton(scaleRow, "배율 적용", app.ResizeObstacle);
-        Label(mapForm, "초록 원: 출발지  ·  주황 깃발: 목적지", 14, 31, muted);
+        MakeButton(scaleRow, "배율 적용", app.ResizeObstacle, false, 32);
+        Label(mapEditBlock, "초록 원은 출발지, 주황 깃발은 목적지입니다. 우클릭 드래그로 회전, 좌클릭 드래그로 화면을 이동합니다.", 12, 0, muted);
 
-        algorithmForm = Scroll(settings, "Algorithm settings", 118, 132);
+        algorithmForm = Scroll(settings, "Algorithm settings", 104, 142);
         var form = algorithmForm;
-        Label(form, "길찾기 방식", 18, 27);
-        methods = Choices(form, new[] { "AI 학습", "일반 알고리즘" }, index => { UsesLearning = index == 0; RefreshSettings(); });
+
+        var modeBlock = SectionBlock(form, "길찾기 방식", first: true);
+        methods = Choices(modeBlock, new[] { "AI 학습", "일반 알고리즘" }, index => { UsesLearning = index == 0; RefreshSettings(); }, segmented: true);
+
         ai = Group(form, "Learning settings");
-        Label(ai, "AI 학습 방식", 18, 27);
-        learning = Choices(ai, LearningNames, index =>
+        var aiChoiceBlock = SectionBlock(ai, "AI 학습 알고리즘");
+        learning = Choices(aiChoiceBlock, LearningNames, index =>
         {
             if ((int)Learning == index) return;
-            learningRates[(int)Learning] = inputs["rate"].text;
+            SaveCurrentNavPreset();
             Learning = (LearningMethod)index;
-            inputs["rate"].text = learningRates[index];
+            LoadNavPreset(navPresets[index]);
             RefreshSettings();
-        });
-        algorithmHint = Label(ai, "", 16, 48, muted);
-        Field(ai, "goal", "목적지 도착 보상", "10");
-        Field(ai, "collision", "장애물 충돌 감점", "-1");
-        Field(ai, "move", "이동 보상 또는 감점 (거리 1 기준)", "-0.05");
-        Field(ai, "episodes", "학습 에피소드 수", "500");
-        Field(ai, "steps", "에피소드당 최대 이동 횟수", "100");
-        Field(ai, "rate", "학습률", "0.005");
-        epsilon = Group(ai, "Epsilon settings");
-        Field(epsilon, "epsilon", "초기 탐험률", "1");
-        Field(epsilon, "minimum", "최소 탐험률", "0.05");
-        Field(epsilon, "decay", "에피소드당 탐험률 감소율", "0.995");
-        network = Group(ai, "Network initialization");
-        Label(network, "신경망 가중치와 편향 초기값", 17, 27);
-        initialization = Choices(network, new[] { "무작위", "직접 입력" }, index => { Manual = index == 1; RefreshSettings(); });
+        }, segmented: true);
+        algorithmHint = Label(aiChoiceBlock, "", 13, 0, muted);
+
+        var rewardBlock = SectionBlock(ai, "보상 및 에피소드 설정");
+        var rewRow = Row(rewardBlock, 8);
+        Field(Group(rewRow, "Goal"), "goal", "목적지 도착 보상", "",
+            "목적지에 도달했을 때 받는 큰 보상입니다. 값을 높이면 목표 도달을 더 강하게 추구하며, 너무 크면 학습 초기에 값이 불안정해질 수 있습니다.");
+        Field(Group(rewRow, "Collision"), "collision", "장애물 충돌 감점", "",
+            "벽이나 장애물에 부딪혔을 때 받는 음수 페널티입니다. 절댓값을 키우면 안전하게 회피하지만, 너무 크면 좁은 통로 진입을 꺼릴 수 있습니다.");
+        Field(rewardBlock, "move", "이동 보상 또는 감점 (거리 1 기준)", "",
+            "한 걸음 이동할 때마다 적용되는 비용(보통 작은 음수)입니다. 음수가 클수록 최단 경로를 빨리 찾으려 하지만 미로 탐색 의지가 줄어들 수 있습니다.");
+        var epRow = Row(rewardBlock, 8);
+        Field(Group(epRow, "Episodes"), "episodes", "학습 에피소드 수", "",
+            "출발지에서 목적지까지 시도하는 총 학습 횟수입니다. 횟수를 늘리면 복잡한 미로에서 수렴 확률이 높아지지만 학습 시간이 늘어납니다.");
+        Field(Group(epRow, "MaxSteps"), "steps", "최대 이동 횟수", "",
+            "한 에피소드에서 허용되는 최대 행동 수입니다. 맵이 넓거나 미로가 길면 값을 높여야 목적지까지 도달할 기회가 생깁니다.");
+        Field(rewardBlock, "rate", "학습률", "",
+            "새 경험을 가치표나 신경망에 얼마나 빠르게 반영할지 정합니다. 너무 높으면 학습이 진동하고, 너무 낮으면 수렴이 매우 느려집니다.");
+
+        epsilon = SectionBlock(ai, "탐험률 (Exploration) 설정");
+        var epsRow = Row(epsilon, 8);
+        Field(Group(epsRow, "EpsInit"), "epsilon", "초기 탐험률", "",
+            "학습 시작 시 무작위 방향으로 탐색할 확률(0~1)입니다. 1에 가까울수록 처음에 다양한 길을 넓게 탐색합니다.");
+        Field(Group(epsRow, "EpsMin"), "minimum", "최소 탐험률", "",
+            "탐험률이 감소하더라도 유지할 최소 무작위 비율입니다. 작은 값을 유지하면 막다른 길 탈출과 미세 개선에 도움이 됩니다.");
+        Field(epsilon, "decay", "에피소드당 탐험률 감소율", "",
+            "매 에피소드가 끝날 때마다 탐험률에 곱하는 비율(예: 0.994)입니다. 1에 가까울수록 오래 탐색하고, 작을수록 빠르게 학습된 경로로 수렴합니다.");
+
+        network = SectionBlock(ai, "신경망 가중치 초기값",
+            titleTooltip: "DQN과 REINFORCE 신경망의 시작 가중치를 무작위로 생성할지, 직접 숫자로 입력할지 결정합니다.");
+        initialization = Choices(network, new[] { "무작위", "직접 입력" }, index => { Manual = index == 1; RefreshSettings(); }, segmented: true);
         manual = Group(network, "Manual initialization");
-        Label(manual, $"{QNetwork.ParameterCount}개 입력 | 쉼표·공백·줄바꿈으로 구분\n순서: 입력 가중치 → 은닉 편향 → 출력 가중치 → 출력 편향\n각 값은 -10~10, 소수점은 . 입니다. 학습 중 값이 바뀝니다.", 14, 76, muted);
-        Parameters = Input(manual, "", "예: 0.12, -0.1, 0, …", 110, true);
+        Label(manual, $"{QNetwork.ParameterCount}개 입력 (쉼표·공백·줄바꿈 구분, 각 -10~10)\n입력 가중치 → 은닉 편향 → 출력 가중치 → 출력 편향", 12, 0, muted);
+        Parameters = Input(manual, "", "예: 0.12, -0.1, 0, …", 90, true);
 
-        search = Group(form, "Classical methods");
-        Label(search, "탐색 알고리즘", 18, 27);
-        searches = Choices(search, SearchNames, index => { Search = (SearchMethod)index; Paint(searches, index); });
-        openModel = MakeButton(form, "저장된 DQN 시연 열기", app.OpenSavedDqn);
-        Field(form, "speed", "길찾기 미리보기 속도 (단위/초, 0.25~10)", "3");
-        MakeButton(form, "저장한 길찾기 정책 시연", app.OpenSavedNavigation);
-        BuildNavigationFeatures(form, app);
+        search = SectionBlock(form, "일반 탐색 알고리즘");
+        searches = Choices(search, SearchNames, index => { Search = (SearchMethod)index; Paint(searches, index); }, segmented: true);
 
+        var runOptBlock = SectionBlock(form, "실행 및 모델 관리");
+        openModel = MakeButton(runOptBlock, "저장된 DQN 시연 열기", app.OpenSavedDqn);
+        Field(runOptBlock, "speed", "길찾기 미리보기 속도 (단위/초, 0.25~10)", "3",
+            "계산된 최종 경로를 3D 화면에서 캐릭터가 따라가는 시각화 속도입니다. 학습 자체의 정확도에는 영향을 주지 않습니다.");
+        MakeButton(runOptBlock, "저장한 AI 길찾기 시연", app.OpenSavedNavigation);
+        BuildNavigationFeatures(runOptBlock, app);
 
-        var settingsFoot = Region(settings, "Settings footer", 0f, 0f, 14, 10, -14, 112);
-        Vertical(settingsFoot, 5);
-        settingsStatus = Label(settingsFoot, "", 16, 50);
+        var settingsFoot = MakeFooterDock(settings, "Settings footer", 104f);
+        settingsStatus = MakeSingleLineFooterStatus(settingsFoot);
         MakeButton(settingsFoot, "시뮬레이션 시작", app.StartSimulation, true, 44);
 
+        // ===== 4. 길찾기 실행·결과 패널 =====
         run = Side(root, "Simulation");
-        var runHead = Region(run, "Simulation header", 1f, 1f, 14, -338, -14, -12);
-        Vertical(runHead, 5);
-        Label(runHead, "시뮬레이션 결과", 27, 35);
+        var runHead = Region(run, "Simulation header", 1f, 1f, 14, -366, -14, -12);
+        Vertical(runHead, 6);
+        MakePanelTitleRow(runHead, "시뮬레이션 결과", out _);
         NavigationButtons(runHead, app);
-        var navigation = Row(runHead);
+        var navigation = Row(runHead, 6);
         MakeButton(navigation, "설정으로 돌아가기", app.BackToSettings);
         stop = MakeButton(navigation, "중지", app.Stop);
-        speedLabel = Label(runHead, "", 16, 22, muted);
+        speedLabel = Label(runHead, "", 13, 20, muted);
         speedSlider = MakeSlider(runHead);
         speedSlider.onValueChanged.AddListener(_ => UpdateSpeedLabel());
         UpdateSpeedLabel();
 
-        trainingPanel = Group(runHead, "Training playback");
-        var playback = Row(trainingPanel);
+        trainingPanel = SectionBlock(runHead, "백그라운드 학습 및 재생");
+        navProgressLabel = Label(trainingPanel, "학습 대기 중", 12, 18, muted);
+        navProgressBar = UiKit.CreateProgressBar(trainingPanel, 7f);
+        var playback = Row(trainingPanel, 6);
         pause = MakeButton(playback, "일시정지", app.TogglePause);
         playbackChoices = Choices(trainingPanel, new[] { "빠른 재생", "전체 재생" }, index =>
         {
             FullPlayback = index == 1;
             Paint(playbackChoices, index);
-        });
+        }, segmented: true);
         Paint(playbackChoices, 0);
-        Label(trainingPanel, "빠른 재생: 1·2회, 25회마다, 마지막 회만 표시 (모든 회 학습)", 13, 18, muted);
-        trainingSpeedLabel = Label(trainingPanel, "", 15, 21, muted);
+        Label(trainingPanel, "빠른 재생은 중간 장면을 최대 10회 표시하며 백그라운드에서 연속 학습합니다.", 12, 0, muted);
+        trainingSpeedLabel = Label(trainingPanel, "", 12, 18, muted);
         trainingSlider = MakeSlider(trainingPanel, 2, 100, 72);
         trainingSlider.onValueChanged.AddListener(_ => UpdateTrainingSpeed());
         UpdateTrainingSpeed();
-        var output = Scroll(run, "Simulation results", 60, 190);
+
+        var output = Scroll(run, "Simulation results", 56, 194);
         resultsScroll = (RectTransform)output.parent.parent;
-        result = Label(output, "", 17, 0);
+        var resBlock = SectionBlock(output, "실행 요약", first: true);
+        result = Label(resBlock, "", 14, 0, ink);
         aiResult = Group(output, "Learning results");
-        var actions = Row(aiResult);
+        var aiActionBlock = SectionBlock(aiResult, "학습 모델 관리");
+        var actions = Row(aiActionBlock, 6);
         demo = MakeButton(actions, "학습된 AI 시연", app.Demonstrate, true);
         MakeButton(actions, "학습 초기화", app.ResetLearning);
-        var fileActions = Row(aiResult);
-        saveNavigation = MakeButton(fileActions, "길찾기 정책 저장", app.SaveNavigation);
+        var fileActions = Row(aiActionBlock, 6);
+        saveNavigation = MakeButton(fileActions, "길찾기 AI 저장", app.SaveNavigation);
         save = MakeButton(fileActions, "DQN 모델 저장", app.Save);
         load = MakeButton(fileActions, "DQN 모델 불러오기", app.Load);
-        var historyActions = Row(aiResult);
+        var historyActions = Row(aiActionBlock, 6);
         historyPrev = MakeButton(historyActions, "이전 보상 기록", () => app.ChangeHistoryPage(-1));
         historyNext = MakeButton(historyActions, "다음 보상 기록", () => app.ChangeHistoryPage(1));
-        history = Label(aiResult, "", 15, 0, muted);
-        showWeights = MakeButton(aiResult, "초기·최종 가중치와 편향 보기", ToggleWeights);
-        var comparisons = Group(output, "Comparison");
-        Label(comparisons, "같은 맵에서 실행한 결과", 18, 29);
-        comparison = Label(comparisons, "", 15, 0, muted);
-        weights = Group(output, "Network parameters");
-        weightsBefore = Label(weights, "", 14, 0, muted);
-        weightsAfter = Label(weights, "", 14, 0, muted);
-        weights.gameObject.SetActive(false);
-        var runFoot = Region(run, "Simulation footer", 0f, 0f, 14, 6, -14, 58);
-        Vertical(runFoot, 0);
-        runStatus = Label(runFoot, "", 16, 51);
+        history = Label(aiActionBlock, "", 13, 0, muted);
+        showWeights = MakeButton(aiActionBlock, "초기·최종 가중치와 편향 보기", ToggleWeights);
 
-        cameraToolbar = Row(root);
+        var comparisons = SectionBlock(output, "같은 맵에서 실행한 결과");
+        comparison = Label(comparisons, "", 13, 0, muted);
+        weights = SectionBlock(output, "신경망 파라미터");
+        weightsBefore = Label(weights, "", 12, 0, muted);
+        weightsAfter = Label(weights, "", 12, 0, muted);
+        weights.gameObject.SetActive(false);
+
+        var runFoot = MakeFooterDock(run, "Simulation footer", 56f, verticalPad: 10);
+        runStatus = MakeSingleLineFooterStatus(runFoot, height: 32f);
+
+        // ===== 5. 상단 플로팅 HUD =====
+        topHud = RoundedBox(root, "Top Floating HUD", UiKit.HudGlass);
+        UiKit.AddBorder(topHud, UiKit.CardBorder);
+        topHud.anchorMin = new Vector2(.5f, 1f);
+        topHud.anchorMax = new Vector2(.5f, 1f);
+        topHud.pivot = new Vector2(.5f, 1f);
+        topHud.anchoredPosition = new Vector2(0f, -12f);
+        topHud.sizeDelta = new Vector2(440f, 50f);
+        var hudPad = topHud.gameObject.AddComponent<VerticalLayoutGroup>();
+        hudPad.padding = new RectOffset(14, 14, 7, 7);
+        hudPad.spacing = 5;
+        hudPad.childControlWidth = true;
+        hudPad.childControlHeight = true;
+        hudPad.childForceExpandWidth = true;
+        hudPad.childForceExpandHeight = false;
+
+        var hudTopRow = Row(topHud, 8);
+        hudBadge = Label(hudTopRow, "시뮬레이션 준비", 13, 18, ink, TextAnchor.MiddleLeft, bold: true);
+        hudDetail = Label(hudTopRow, "", 12, 18, muted, TextAnchor.MiddleRight);
+        hudProgressBar = UiKit.CreateProgressBar(topHud, 6f);
+        hudStatusBox = topHud;
+        topHud.gameObject.SetActive(false);
+
+        cameraToolbar = RoundedBox(root, "Camera HUD", UiKit.HudGlass);
+        UiKit.AddBorder(cameraToolbar, UiKit.CardBorder);
         cameraToolbar.anchorMin = cameraToolbar.anchorMax = Vector2.one;
-        cameraToolbar.offsetMin = new Vector2(-356, -53);
-        cameraToolbar.offsetMax = new Vector2(-13, -12);
-        MakeButton(cameraToolbar, "3D / 위에서 보기", app.ToggleCamera);
-        MakeButton(cameraToolbar, "전체 보기", app.ResetCamera);
+        cameraToolbar.offsetMin = new Vector2(-408, -50);
+        cameraToolbar.offsetMax = new Vector2(-12, -12);
+        var camLayout = cameraToolbar.gameObject.AddComponent<HorizontalLayoutGroup>();
+        camLayout.padding = new RectOffset(5, 5, 4, 4);
+        camLayout.spacing = 5;
+        camLayout.childControlWidth = camLayout.childControlHeight = true;
+        camLayout.childForceExpandWidth = true;
+        camLayout.childForceExpandHeight = true;
+        hudSettingsBtn = MakeButton(cameraToolbar, "캐릭터", OpenCharacterSettingsModal, false, 30);
+        MakeButton(cameraToolbar, "3D / 위에서 보기", app.ToggleCamera, false, 30);
+        MakeButton(cameraToolbar, "전체 보기", app.ResetCamera, false, 30);
         cameraToolbar.gameObject.SetActive(false);
+
+        reopenPanel = MakeFloatingButton(root, "창 열기", () => SetPanelCollapsed(false));
+        reopenPanel.gameObject.SetActive(false);
+
         settings.gameObject.SetActive(false);
         run.gameObject.SetActive(false);
         BuildHub(root, app, motor);
         BuildConfirmation(root);
+        BuildCourseResultModal(root, motor);
+        BuildTrainingResultModal(root, motor);
+        BuildNavigationResultModal(root, app);
+        LoadNavPreset(navPresets[(int)Learning]);
         RefreshSettings();
         SelectPage(true);
         MapTools(MapTool.Select, ObstacleKind.Wall, null);
         TrainingControls(false, false);
+        RefreshCharacterBadge(app.CurrentCharacter);
+    }
+
+    Button MakeFloatingButton(RectTransform root, string caption, Action action)
+    {
+        var rect = RoundedBox(root, caption, Color.white);
+        UiKit.AddBorder(rect, UiKit.CardBorder);
+        rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+        rect.pivot = new Vector2(0f, 1f);
+        rect.anchoredPosition = new Vector2(14f, -12f);
+        rect.sizeDelta = new Vector2(114f, 38f);
+        var control = rect.gameObject.AddComponent<Button>();
+        control.targetGraphic = rect.GetComponent<Image>();
+        UiKit.StyleButton(control, true);
+        control.onClick.AddListener(() => action());
+        UiKit.CreateCrispText(rect, font, caption, 14, 0f, ink, TextAnchor.MiddleCenter, bold: true, fillParent: true);
+        return control;
+    }
+
+    public void UpdateTrainingHud(bool active, string badge, string detail, float progress)
+    {
+        topHud.gameObject.SetActive(active);
+        if (!active) return;
+        hudBadge.text = badge;
+        hudDetail.text = detail;
+        hudProgressBar.Set(progress, progress >= .999f ? UiKit.Success : UiKit.Accent);
+        float centerX = PanelCollapsed ? 0f : 1440f * MapCamera.PanelWidth * .5f;
+        topHud.anchoredPosition = new Vector2(centerX, -12f);
+    }
+
+    public void UpdateNavProgress(int done, int total, int shown, int maxShown, bool active)
+    {
+        float ratio = total > 0 ? Mathf.Clamp01((float)done / total) : 0f;
+        string playbackText = FullPlayback ? $"전체 재생 {done}회" : $"중간 장면 {shown}/{maxShown}회";
+        navProgressLabel.text = $"백그라운드 학습 {done}/{total}회  ({playbackText})";
+        navProgressBar.Set(ratio);
+        UpdateTrainingHud(active, "길찾기 학습", $"{done}/{total}회 · {playbackText}", ratio);
+    }
+
+    void SaveCurrentNavPreset()
+    {
+        int idx = (int)Learning;
+        var p = navPresets[idx];
+        if (float.TryParse(inputs["goal"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float g)) p.GoalReward = g;
+        if (float.TryParse(inputs["collision"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float c)) p.CollisionPenalty = c;
+        if (float.TryParse(inputs["move"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float m)) p.MoveReward = m;
+        if (int.TryParse(inputs["episodes"].text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ep)) p.Episodes = ep;
+        if (int.TryParse(inputs["steps"].text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int st)) p.MaxSteps = st;
+        if (float.TryParse(inputs["rate"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float r)) p.LearningRate = r;
+        if (float.TryParse(inputs["epsilon"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float eps)) p.Epsilon = eps;
+        if (float.TryParse(inputs["minimum"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float mn)) p.MinEpsilon = mn;
+        if (float.TryParse(inputs["decay"].text, NumberStyles.Float, CultureInfo.InvariantCulture, out float dec)) p.EpsilonDecay = dec;
+    }
+
+    void LoadNavPreset(LearningSettings p)
+    {
+        Set("goal", p.GoalReward);
+        Set("collision", p.CollisionPenalty);
+        Set("move", p.MoveReward);
+        Set("episodes", p.Episodes);
+        Set("steps", p.MaxSteps);
+        Set("rate", p.LearningRate);
+        Set("epsilon", p.Epsilon);
+        Set("minimum", p.MinEpsilon);
+        Set("decay", p.EpsilonDecay);
     }
 
     void RefreshSettings()
@@ -227,26 +419,58 @@ public sealed partial class SimulationView
         search.gameObject.SetActive(!UsesLearning);
         openModel.gameObject.SetActive(UsesLearning && Learning == LearningMethod.Dqn);
         network.gameObject.SetActive(Learning != LearningMethod.QLearning);
-        epsilon.gameObject.SetActive(Learning != LearningMethod.Reinforce);
+        epsilon.gameObject.SetActive(true);
         manual.gameObject.SetActive(Manual);
         algorithmHint.text = Learning == LearningMethod.QLearning
-
-            ? "위치를 구간으로 나눠 행동 가치를 표로 학습합니다. 목적지 방향 기준으로 8개 상대 방향을 선택합니다."
-            : Learning == LearningMethod.Dqn ? "신경망으로 목적지 방향 기준 8개 행동의 가치를 예측합니다."
-            : "신경망이 연속 각도 분포를 학습합니다. 탐험 중에는 이 분포에서 각도를 뽑습니다.";
+            ? "0.25단위 상태표에 목적지 기준 8방향 가치를 저장하며, 역방향 백업으로 미로를 빠르게 수렴합니다."
+            : Learning == LearningMethod.Dqn ? "12→32→8 신경망과 Double DQN·최단 성공 경로 재생으로 8방향 행동 가치를 학습합니다."
+            : "크리틱 가치를 8방향 Softmax 정책으로 증류하는 Actor-Critic + Self-Imitation 정책 경사로 학습합니다.";
     }
-
 
     void SelectPage(bool map)
     {
+        tooltip?.Hide();
         EditingMap = map;
         mapForm.parent.parent.gameObject.SetActive(map);
         algorithmForm.parent.parent.gameObject.SetActive(!map);
         Paint(settingsTabs, map ? 0 : 1);
     }
 
-    public bool IsOverCameraControls(Vector2 screen) => cameraToolbar.gameObject.activeSelf &&
-        RectTransformUtility.RectangleContainsScreenPoint(cameraToolbar, screen);
+    public bool IsOverCameraControls(Vector2 screen)
+    {
+        if (cameraToolbar.gameObject.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(cameraToolbar, screen))
+            return true;
+        if (reopenPanel.gameObject.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint((RectTransform)reopenPanel.transform, screen))
+            return true;
+        if (topHud.gameObject.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(topHud, screen))
+            return true;
+        return false;
+    }
+
+    public void SetPanelCollapsed(bool collapsed)
+    {
+        tooltip?.Hide();
+        PanelCollapsed = collapsed;
+        if (activeSidePanel != null)
+        {
+            activeSidePanel.gameObject.SetActive(!collapsed);
+            reopenPanel.gameObject.SetActive(collapsed);
+            app?.SyncCameraViewport(collapsed);
+        }
+        else
+        {
+            reopenPanel.gameObject.SetActive(false);
+            app?.SyncCameraViewport(false);
+        }
+        if (topHud.gameObject.activeSelf)
+        {
+            float centerX = collapsed ? 0f : 1440f * MapCamera.PanelWidth * .5f;
+            topHud.anchoredPosition = new Vector2(centerX, -12f);
+        }
+    }
 
     public void SetDimensions(int width, int depth)
     {
@@ -259,20 +483,22 @@ public sealed partial class SimulationView
         Paint(mapTools, (int)tool);
         Paint(obstacleKinds, (int)kind);
         if (selectedScale.HasValue)
-            inputs["scale"].text = selectedScale.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            inputs["scale"].text = selectedScale.Value.ToString("0.##", CultureInfo.InvariantCulture);
     }
 
     public void TrainingControls(bool training, bool paused)
     {
         trainingPanel.gameObject.SetActive(training);
         pause.GetComponentInChildren<Text>().text = paused ? "재개" : "일시정지";
-        resultsScroll.offsetMax = new Vector2(resultsScroll.offsetMax.x, training ? -340f : -190f);
+        resultsScroll.offsetMax = new Vector2(resultsScroll.offsetMax.x, training ? -370f : -194f);
+        if (!training) UpdateTrainingHud(false, "", "", 0f);
     }
 
-    void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"학습 재생 속도  {TrainingSpeed:F0} 행동/초";
+    void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"중간 장면 재생 속도  {TrainingSpeed:F0} 행동/초";
 
     public void ShowSettings()
     {
+        UpdateTrainingHud(false, "", "", 0f);
         SelectScreen(settings, true);
     }
 
@@ -284,16 +510,17 @@ public sealed partial class SimulationView
     }
 
     public string Value(string key) => inputs[key].text;
-    public void SetSpeedInput(float speed) => inputs["speed"].text = speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    public void SetSpeedInput(float speed) => inputs["speed"].text = speed.ToString("0.##", CultureInfo.InvariantCulture);
     public void SettingsStatus(string message) => settingsStatus.text = message;
     public void RunStatus(string message) => runStatus.text = message;
     public void Result(string message) => result.text = message;
     public void History(string message) => history.text = message;
     public void Comparison(string message) => comparison.text = message;
+
     void ToggleWeights()
     {
         bool visible = !weights.gameObject.activeSelf;
-        if (visible) weights.SetSiblingIndex(showWeights.transform.parent.GetSiblingIndex() + 1);
+        if (visible) weights.SetSiblingIndex(aiResult.GetSiblingIndex() + 1);
         weights.gameObject.SetActive(visible);
         showWeights.GetComponentInChildren<Text>().text = visible ? "가중치와 편향 접기" : "초기·최종 가중치와 편향 보기";
     }
@@ -326,14 +553,20 @@ public sealed partial class SimulationView
         load.interactable = !busy;
     }
 
-    void UpdateSpeedLabel() => speedLabel.text = $"이동 속도  {Speed:F2} 단위/초  ·  이동 중 조절 가능";
+    void UpdateSpeedLabel() => speedLabel.text = $"이동 속도  {Speed:F2} 단위/초 (실행 중 조절 가능)";
 
     RectTransform Side(RectTransform parent, string name)
     {
-        var rect = Box(parent, name, surface);
+        var rect = Box(parent, name, UiKit.PanelBg);
         rect.anchorMin = Vector2.zero;
         rect.anchorMax = new Vector2(MapCamera.PanelWidth, 1f);
         rect.offsetMin = rect.offsetMax = Vector2.zero;
+        var edge = Box(rect, "RightEdge", UiKit.CardBorder);
+        edge.anchorMin = new Vector2(1f, 0f);
+        edge.anchorMax = Vector2.one;
+        edge.offsetMin = new Vector2(-1f, 0f);
+        edge.offsetMax = Vector2.zero;
+        edge.GetComponent<Image>().raycastTarget = false;
         return rect;
     }
 
@@ -349,6 +582,244 @@ public sealed partial class SimulationView
         var rect = Rect(parent, name);
         rect.gameObject.AddComponent<Image>().color = color;
         return rect;
+    }
+
+    static RectTransform RoundedBox(Transform parent, string name, Color color, bool pill = false)
+    {
+        var rect = Rect(parent, name);
+        UiKit.ApplyRounded(rect.gameObject, color, pill);
+        return rect;
+    }
+
+    // 좌측 패널 상단 타이틀 행: 메인 제목 바로 오른쪽에 '접기' 버튼을 밀착 배치(수직 중앙정렬)
+    RectTransform MakePanelTitleRow(RectTransform header, string title, out Text titleLabel, bool nameCollapse = false)
+    {
+        var row = Rect(header, "PanelTitleRow");
+        var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 10;
+        hlg.childControlWidth = hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = hlg.childForceExpandHeight = false;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        var rowLe = row.gameObject.AddComponent<LayoutElement>();
+        rowLe.minHeight = rowLe.preferredHeight = 32f;
+        rowLe.flexibleHeight = 0f;
+
+        titleLabel = UiKit.CreateCrispText(row, font, title, 19, 32f, ink, TextAnchor.MiddleLeft,
+            bold: true, fillParent: false, flexibleWidth: 0f, autoWidth: true);
+
+        var collapseBtn = MakeButton(row, "접기", () => SetPanelCollapsed(true), false, 26);
+        if (nameCollapse) collapseBtn.gameObject.name = "CollapseButton";
+        var colLe = collapseBtn.GetComponent<LayoutElement>();
+        colLe.minWidth = colLe.preferredWidth = 56f;
+        colLe.flexibleWidth = 0f;
+        return row;
+    }
+
+    static RectTransform AddHeaderRule(RectTransform panel, float topOffset)
+    {
+        var rule = Box(panel, "HeaderRule", UiKit.Divider);
+        rule.anchorMin = new Vector2(0f, 1f);
+        rule.anchorMax = new Vector2(1f, 1f);
+        rule.offsetMin = new Vector2(0f, -topOffset - 1f);
+        rule.offsetMax = new Vector2(-1f, -topOffset);
+        rule.GetComponent<Image>().raycastTarget = false;
+        return rule;
+    }
+
+    // 위쪽 스크롤 설정 영역과 뚜렷하게 분리되는 불투명 하단 푸터 박스 컨테이너
+    RectTransform MakeFooterDock(RectTransform sidePanel, string name, float height, int verticalPad = 12)
+    {
+        var dock = Box(sidePanel, name, UiKit.FooterBg);
+        dock.anchorMin = new Vector2(0f, 0f);
+        dock.anchorMax = new Vector2(1f, 0f);
+        dock.offsetMin = new Vector2(0f, 0f);
+        dock.offsetMax = new Vector2(-1f, height);
+        dock.gameObject.AddComponent<RectMask2D>();
+
+        // 뚜렷한 상단 경계선(1.5px)
+        var topLine = Box(dock, "FooterTopBorder", UiKit.FooterBorder);
+        topLine.anchorMin = new Vector2(0f, 1f);
+        topLine.anchorMax = new Vector2(1f, 1f);
+        topLine.offsetMin = new Vector2(0f, -1.5f);
+        topLine.offsetMax = Vector2.zero;
+        topLine.GetComponent<Image>().raycastTarget = false;
+        topLine.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        var layout = dock.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(14, 14, verticalPad, verticalPad);
+        layout.spacing = 8;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+        layout.childAlignment = TextAnchor.LowerLeft;
+        return dock;
+    }
+
+    Text MakeSingleLineFooterStatus(RectTransform footerDock, float height = 24f)
+    {
+        var clip = Rect(footerDock, "FooterStatusClip");
+        clip.gameObject.AddComponent<RectMask2D>();
+        var le = clip.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = le.preferredHeight = height;
+        le.flexibleHeight = 0f;
+        var label = UiKit.CreateCrispText(clip, font, "", 13, 0f, muted, TextAnchor.MiddleLeft,
+            bold: false, fillParent: true);
+        label.horizontalOverflow = HorizontalWrapMode.Wrap;
+        label.verticalOverflow = VerticalWrapMode.Truncate;
+        return label;
+    }
+
+    // 사이드 설정 패널용 플랫 섹션 (과한 카드 중첩 대신 제목 + 1px 구분선으로 간결하게 구획)
+    RectTransform SectionBlock(Transform parent, string title = null, bool first = false, string titleTooltip = null)
+    {
+        var block = Rect(parent, string.IsNullOrEmpty(title) ? "Section" : title + " Section");
+        var layout = block.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(0, 0, first ? 2 : 10, 4);
+        layout.spacing = 7;
+        layout.childControlHeight = layout.childControlWidth = true;
+        layout.childForceExpandHeight = false;
+        layout.childForceExpandWidth = true;
+        if (!string.IsNullOrEmpty(title))
+        {
+            if (string.IsNullOrEmpty(titleTooltip))
+                Label(block, title, 14, 20, ink, TextAnchor.MiddleLeft, bold: true);
+            else
+                LabelWithHelpRow(block, title, 14, 20, ink, titleTooltip, bold: true);
+            UiKit.AddDivider(block);
+        }
+        return block;
+    }
+
+    // 캐릭터 선택창용 인터랙티브 3D 프리뷰 카드(전체 클릭 가능 + 호버 테두리 반짝임 + 클릭 선택 연출)
+    CharacterSelectCardFx BuildCharacterSelectCard(RectTransform parent, CharacterKind kind, string displayName, RenderTexture previewTexture)
+    {
+        var card = RoundedBox(parent, kind == CharacterKind.Technyong ? "TechnyongSelectCard" : "HumanSelectCard", UiKit.CardBg);
+        var cardImg = card.GetComponent<Image>();
+        cardImg.raycastTarget = true;
+        var cardLe = card.gameObject.AddComponent<LayoutElement>();
+        cardLe.minHeight = cardLe.preferredHeight = 408f;
+        cardLe.flexibleHeight = 0f;
+
+        var layout = card.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(14, 14, 14, 16);
+        layout.spacing = 12;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+        layout.childAlignment = TextAnchor.MiddleCenter;
+
+        // 3D 모델 회전 프리뷰 영역
+        var stageFrame = RoundedBox(card, "PreviewFrame", new Color(.102f, .112f, .130f, 1f));
+        stageFrame.GetComponent<Image>().raycastTarget = false;
+        stageFrame.gameObject.AddComponent<RectMask2D>();
+        var frameLe = stageFrame.gameObject.AddComponent<LayoutElement>();
+        frameLe.minHeight = frameLe.preferredHeight = 332f;
+        frameLe.flexibleHeight = 0f;
+
+        var rawGo = new GameObject("PreviewRawImage", typeof(RectTransform), typeof(RawImage));
+        var rawRt = (RectTransform)rawGo.transform;
+        rawRt.SetParent(stageFrame, false);
+        Fill(rawRt);
+        var raw = rawGo.GetComponent<RawImage>();
+        raw.texture = previewTexture;
+        raw.color = Color.white;
+        raw.raycastTarget = false;
+
+        var label = Label(card, displayName, 19, 32, ink, TextAnchor.MiddleCenter, bold: true);
+
+        // 기본 테두리 + 호버 발광 테두리 + 클릭 플래시 오버레이
+        UiKit.AddBorder(card, UiKit.CardBorder);
+
+        var glowGo = new GameObject("GlowBorder", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+        var glowRt = (RectTransform)glowGo.transform;
+        glowRt.SetParent(card, false);
+        Fill(glowRt);
+        glowGo.GetComponent<LayoutElement>().ignoreLayout = true;
+        var glowImg = glowGo.GetComponent<Image>();
+        glowImg.sprite = UiKit.GlowBorderSprite;
+        glowImg.type = Image.Type.Sliced;
+        glowImg.color = new Color(.48f, .74f, 1f, 0f);
+        glowImg.raycastTarget = false;
+
+        var flashGo = new GameObject("FlashOverlay", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+        var flashRt = (RectTransform)flashGo.transform;
+        flashRt.SetParent(card, false);
+        Fill(flashRt);
+        flashGo.GetComponent<LayoutElement>().ignoreLayout = true;
+        var flashImg = UiKit.ApplyRounded(flashGo, new Color(.75f, .88f, 1f, 0f));
+        flashImg.raycastTarget = false;
+
+        var fx = card.gameObject.AddComponent<CharacterSelectCardFx>();
+        fx.Initialize(
+            kind,
+            previewStudio,
+            cardImg,
+            glowImg,
+            flashImg,
+            label,
+            canStartSelect: () => !characterSelectLocked,
+            onSelectionStarted: () => characterSelectLocked = true,
+            onSelectionFinished: chosen =>
+            {
+                characterSelectLocked = false;
+                if (characterSelectOverlayMode)
+                {
+                    CloseCharacterSelectOverlay();
+                    app.SetCharacterKind(chosen);
+                }
+                else
+                {
+                    app.ChooseCharacterAndOpenMenu(chosen);
+                }
+            });
+        return fx;
+    }
+
+    // 라벨과 완전한 1:1 정원 '?' 도움말 아이콘을 수직 중앙정렬해 배치하는 행
+    RectTransform LabelWithHelpRow(RectTransform parent, string title, int fontSize, float rowHeight, Color color,
+        string helpTip, bool bold = false)
+    {
+        var row = Rect(parent, "HelpRow_" + title);
+        var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 6;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        // childForceExpandWidth/Height를 반드시 false로 두어 원형 아이콘이 타원으로 늘어나지 않게 고정한다.
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = false;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        var rowLe = row.gameObject.AddComponent<LayoutElement>();
+        rowLe.minHeight = rowLe.preferredHeight = Mathf.Max(rowHeight, 22f);
+        rowLe.flexibleHeight = 0f;
+
+        UiKit.CreateCrispText(row, font, title, fontSize, rowHeight, color, TextAnchor.MiddleLeft, bold: bold,
+            fillParent: false, flexibleWidth: 1f);
+        AddHelpIcon(row, title, helpTip);
+        return row;
+    }
+
+    void AddHelpIcon(RectTransform parent, string title, string body)
+    {
+        const float size = 20f;
+        var icon = Rect(parent, "HelpIcon_" + title);
+        icon.sizeDelta = new Vector2(size, size);
+        var le = icon.gameObject.AddComponent<LayoutElement>();
+        le.minWidth = le.preferredWidth = size;
+        le.minHeight = le.preferredHeight = size;
+        le.flexibleWidth = 0f;
+        le.flexibleHeight = 0f;
+
+        var img = icon.gameObject.AddComponent<Image>();
+        img.sprite = UiKit.CircleSprite;
+        img.type = Image.Type.Simple;
+        img.preserveAspect = true;
+        img.color = UiKit.HelpBg;
+        img.raycastTarget = true;
+
+        UiKit.CreateCrispText(icon, font, "?", 12, 0f, UiKit.Ink, TextAnchor.MiddleCenter, bold: true, fillParent: true);
+
+        var trigger = icon.gameObject.AddComponent<TooltipTrigger>();
+        trigger.Bind(tooltip, title, body, img);
     }
 
     static void Fill(RectTransform rect)
@@ -369,7 +840,7 @@ public sealed partial class SimulationView
         return rect;
     }
 
-    static void Vertical(RectTransform rect, int spacing, int padding = 0)
+    static void Vertical(RectTransform rect, int spacing, int padding = 0, bool centered = false)
     {
         var layout = rect.gameObject.AddComponent<VerticalLayoutGroup>();
         layout.padding = new RectOffset(padding, padding, padding, padding);
@@ -377,23 +848,25 @@ public sealed partial class SimulationView
         layout.childControlHeight = layout.childControlWidth = true;
         layout.childForceExpandHeight = false;
         layout.childForceExpandWidth = true;
+        layout.childAlignment = centered ? TextAnchor.MiddleCenter : TextAnchor.UpperLeft;
     }
 
     static RectTransform Group(RectTransform parent, string name)
     {
         var group = Rect(parent, name);
-        Vertical(group, 5);
+        Vertical(group, 6);
         return group;
     }
 
-    static RectTransform Row(RectTransform parent)
+    static RectTransform Row(RectTransform parent, int spacing = 6, bool forceExpandHeight = false)
     {
         var rect = Rect(parent, "Row");
         var layout = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
-        layout.spacing = 6;
+        layout.spacing = spacing;
         layout.childControlHeight = layout.childControlWidth = true;
         layout.childForceExpandWidth = true;
-        layout.childForceExpandHeight = false;
+        layout.childForceExpandHeight = forceExpandHeight;
+        layout.childAlignment = TextAnchor.MiddleLeft;
         return rect;
     }
 
@@ -410,6 +883,9 @@ public sealed partial class SimulationView
         content.anchorMax = Vector2.one;
         content.pivot = new Vector2(.5f, 1f);
         content.offsetMin = content.offsetMax = Vector2.zero;
+        var vlg = content.GetComponent<VerticalLayoutGroup>();
+        vlg.spacing = 6;
+        vlg.padding = new RectOffset(0, 4, 4, 12);
         content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
         scrollRect.viewport = viewport;
         scrollRect.content = content;
@@ -419,74 +895,93 @@ public sealed partial class SimulationView
         return content;
     }
 
-    Text Label(Transform parent, string value, int size, float height, Color? color = null)
+    Text Label(Transform parent, string value, int size, float height, Color? color = null,
+        TextAnchor alignment = TextAnchor.MiddleLeft, bool bold = false, float lineSpacing = 1.15f)
     {
-        var text = Rect(parent, "Text").gameObject.AddComponent<Text>();
-        text.text = value;
-        text.font = font;
-        text.fontSize = size;
-        text.color = color ?? ink;
-        text.alignment = TextAnchor.MiddleLeft;
-        text.supportRichText = false;
-        text.raycastTarget = false;
-        text.verticalOverflow = VerticalWrapMode.Overflow;
-        if (height > 0) text.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
-        return text;
+        return UiKit.CreateCrispText(parent, font, value, size, height, color ?? ink, alignment, bold,
+            fillParent: false, flexibleWidth: -1f, lineSpacing: lineSpacing);
     }
 
-    Button MakeButton(Transform parent, string caption, Action action, bool primary = false, int height = 35)
+    Button MakeButton(Transform parent, string caption, Action action, bool primary = false, int height = 34,
+        bool pill = false, bool blue = false, int fontSizeOverride = 0)
     {
-        var rect = Box(parent, caption, primary ? accent : button);
-        rect.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+        var rect = RoundedBox(parent, caption, Color.white, pill);
+        if (!primary) UiKit.AddBorder(rect, UiKit.CardBorder, pill);
+        var le = rect.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = le.preferredHeight = height;
+        le.flexibleHeight = 0f;
         var control = rect.gameObject.AddComponent<Button>();
         control.targetGraphic = rect.GetComponent<Image>();
+        UiKit.StyleButton(control, primary, blue);
         control.onClick.AddListener(() => action());
-        var label = Label(rect, caption, 16, 0);
-        label.alignment = TextAnchor.MiddleCenter;
-        Fill(label.rectTransform);
+        int fontSize = fontSizeOverride > 0 ? fontSizeOverride : (height >= 42 ? 15 : 13);
+        UiKit.CreateCrispText(rect, font, caption, fontSize, 0f, ink, TextAnchor.MiddleCenter,
+            bold: primary, fillParent: true);
         return control;
     }
 
-    Button[] Choices(RectTransform parent, string[] labels, Action<int> action)
+    Button[] Choices(RectTransform parent, string[] labels, Action<int> action, bool segmented = false)
     {
-        var row = Row(parent);
+        var container = segmented ? RoundedBox(parent, "SegmentGroup", UiKit.CardInset, true) : Rect(parent, "Row");
+        if (segmented) UiKit.AddBorder(container, UiKit.CardBorder, true);
+        var layout = container.gameObject.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = segmented ? 3 : 5;
+        layout.padding = segmented ? new RectOffset(3, 3, 3, 3) : new RectOffset(0, 0, 0, 0);
+        layout.childControlHeight = layout.childControlWidth = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+
+        int choiceFontSize = labels.Length >= 4 ? 11 : labels.Length == 3 ? 12 : 13;
         var choices = new Button[labels.Length];
         for (int i = 0; i < labels.Length; i++)
         {
             int index = i;
-            choices[i] = MakeButton(row, labels[i], () => action(index));
+            choices[i] = MakeButton(container, labels[i], () => action(index), false, segmented ? 30 : 32,
+                pill: false, fontSizeOverride: choiceFontSize);
         }
         return choices;
     }
 
     void Paint(Button[] choices, int selection)
     {
-        for (int i = 0; i < choices.Length; i++) choices[i].image.color = i == selection ? accent : button;
+        for (int i = 0; i < choices.Length; i++)
+            UiKit.StyleButton(choices[i], i == selection);
     }
 
-    void Field(RectTransform parent, string key, string title, string value)
+    void Field(RectTransform parent, string key, string title, string value, string helpTip = null)
     {
-        Label(parent, title, 15, 21, muted);
-        inputs.Add(key, Input(parent, value, "", 33));
+        if (string.IsNullOrEmpty(helpTip))
+            Label(parent, title, 13, 20, muted);
+        else
+            LabelWithHelpRow(parent, title, 13, 20, muted, helpTip);
+        inputs.Add(key, Input(parent, value, "", 32));
     }
 
     InputField Input(RectTransform parent, string value, string hint, float height, bool multiline = false)
     {
-        var rect = Box(parent, "Input", new Color(.92f, .95f, .98f));
-        rect.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+        var rect = RoundedBox(parent, "Input", UiKit.InputBg);
+        UiKit.AddBorder(rect, UiKit.InputBorder);
+        var le = rect.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = le.preferredHeight = height;
+        le.flexibleHeight = 0f;
         rect.gameObject.AddComponent<RectMask2D>();
-        var control = rect.gameObject.AddComponent<InputField>();
+
+        // 입력 텍스트와 캐럿·선택 영역을 모두 2배 해상도 내부 컨테이너에 배치해 고선명 렌더링과 정확한 캐럿 비율을 유지한다.
+        var inner = Rect(rect, "InputInner");
+        inner.anchorMin = new Vector2(-.5f, -.5f);
+        inner.anchorMax = new Vector2(1.5f, 1.5f);
+        inner.pivot = new Vector2(.5f, .5f);
+        inner.offsetMin = inner.offsetMax = Vector2.zero;
+        inner.localScale = new Vector3(1f / UiKit.TextSuperScale, 1f / UiKit.TextSuperScale, 1f);
+
+        var control = inner.gameObject.AddComponent<InputField>();
         control.targetGraphic = rect.GetComponent<Image>();
-        var text = Label(rect, "", 16, 0, surface);
-        var placeholder = Label(rect, hint, 15, 0, button);
-        foreach (var label in new[] { text, placeholder })
-        {
-            Fill(label.rectTransform);
-            label.rectTransform.offsetMin = new Vector2(8, 3);
-            label.rectTransform.offsetMax = new Vector2(-8, -3);
-            label.verticalOverflow = VerticalWrapMode.Truncate;
-            if (multiline) label.alignment = TextAnchor.UpperLeft;
-        }
+        control.caretColor = UiKit.AccentHover;
+        control.caretWidth = 2;
+        control.selectionColor = new Color(.275f, .498f, .824f, .35f);
+
+        var text = MakeRawInputText(inner, "", 14 * UiKit.TextSuperScale, ink, multiline);
+        var placeholder = MakeRawInputText(inner, hint, 13 * UiKit.TextSuperScale, UiKit.Subtle, multiline);
         control.textComponent = text;
         control.placeholder = placeholder;
         if (multiline) control.lineType = InputField.LineType.MultiLineNewline;
@@ -494,23 +989,76 @@ public sealed partial class SimulationView
         return control;
     }
 
+    Text MakeRawInputText(RectTransform parent, string value, int rawSize, Color color, bool multiline)
+    {
+        var go = new GameObject("InputText", typeof(RectTransform), typeof(Text));
+        var rt = (RectTransform)go.transform;
+        rt.SetParent(parent, false);
+        Fill(rt);
+        rt.offsetMin = new Vector2(20, 8);
+        rt.offsetMax = new Vector2(-20, -8);
+        var txt = go.GetComponent<Text>();
+        txt.font = font;
+        txt.fontSize = rawSize;
+        txt.color = color;
+        txt.text = value;
+        txt.alignment = multiline ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft;
+        txt.supportRichText = false;
+        txt.horizontalOverflow = multiline ? HorizontalWrapMode.Wrap : HorizontalWrapMode.Overflow;
+        txt.verticalOverflow = VerticalWrapMode.Truncate;
+        return txt;
+    }
+
     Slider MakeSlider(Transform parent, float minimum = .25f, float maximum = 10f, float initial = 3f)
     {
-        var root = Rect(parent, "Speed slider");
-        root.gameObject.AddComponent<LayoutElement>().preferredHeight = 22;
-        var track = Box(root, "Track", button);
-        track.anchorMin = new Vector2(0, .35f);
-        track.anchorMax = new Vector2(1, .65f);
+        var root = Rect(parent, "ModernSlider");
+        var le = root.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = le.preferredHeight = 22f;
+        le.flexibleHeight = 0f;
+
+        var track = RoundedBox(root, "Track", UiKit.CardInset, true);
+        UiKit.AddBorder(track, UiKit.CardBorder, true);
+        track.anchorMin = new Vector2(0, .36f);
+        track.anchorMax = new Vector2(1, .64f);
         track.offsetMin = track.offsetMax = Vector2.zero;
+
+        var fillArea = Rect(root, "Fill area");
+        fillArea.anchorMin = new Vector2(0, .36f);
+        fillArea.anchorMax = new Vector2(1, .64f);
+        fillArea.offsetMin = new Vector2(2, 0);
+        fillArea.offsetMax = new Vector2(-2, 0);
+        var fill = RoundedBox(fillArea, "Fill", UiKit.Accent, true);
+        fill.anchorMin = Vector2.zero;
+        fill.anchorMax = Vector2.one;
+        fill.offsetMin = fill.offsetMax = Vector2.zero;
+
         var handleArea = Rect(root, "Handle area");
         Fill(handleArea);
         handleArea.offsetMin = new Vector2(9, 0);
         handleArea.offsetMax = new Vector2(-9, 0);
-        var handle = Box(handleArea, "Handle", accent);
-        handle.sizeDelta = new Vector2(18, 0);
+        var handle = Rect(handleArea, "Handle");
+        handle.sizeDelta = new Vector2(18, 18);
+        var hImg = handle.gameObject.AddComponent<Image>();
+        hImg.sprite = UiKit.CircleSprite;
+        hImg.type = Image.Type.Simple;
+        hImg.preserveAspect = true;
+        hImg.color = Color.white;
+
         var slider = root.gameObject.AddComponent<Slider>();
+        slider.fillRect = fill;
         slider.handleRect = handle;
-        slider.targetGraphic = handle.GetComponent<Image>();
+        slider.targetGraphic = hImg;
+        slider.transition = Selectable.Transition.ColorTint;
+        slider.colors = new ColorBlock
+        {
+            normalColor = UiKit.Ink,
+            highlightedColor = Color.white,
+            pressedColor = UiKit.AccentHover,
+            selectedColor = UiKit.Ink,
+            disabledColor = UiKit.Subtle,
+            colorMultiplier = 1f,
+            fadeDuration = .08f
+        };
         slider.minValue = minimum;
         slider.maxValue = maximum;
         slider.value = initial;

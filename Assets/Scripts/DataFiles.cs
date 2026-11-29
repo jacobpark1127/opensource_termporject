@@ -12,8 +12,8 @@ public static class DataFiles
         string path = Path.Combine(folder, name + ".json");
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonUtility.ToJson(value, true));
-        if (File.Exists(path)) File.Replace(temporary, path, null);
-        else File.Move(temporary, path);
+        if (File.Exists(path)) File.Delete(path);
+        File.Move(temporary, path);
     }
 
     public static T Load<T>(string name) where T : class
@@ -101,7 +101,7 @@ public sealed class NavigationModel
         };
         if (policy is TabularPolicy table)
         {
-            data.bins = map.BinCount;
+            data.bins = table.Bins;
             data.parameters = table.Export();
         }
         else data.parameters = (float[])policy.Network.Parameters.Clone();
@@ -112,22 +112,22 @@ public sealed class NavigationModel
     {
         if (version != 1 || space != "continuous-relative-v1" ||
             !Enum.IsDefined(typeof(LearningMethod), method) || maxSteps < 1 || maxSteps > 500 ||
-            string.IsNullOrEmpty(mapKey) || (method == LearningMethod.QLearning && (bins < 144 || bins > 4096)) ||
+            string.IsNullOrEmpty(mapKey) || (method == LearningMethod.QLearning && (bins < 144 || bins > 16384)) ||
             !DataFiles.ValidNumbers(parameters, method == LearningMethod.QLearning ? bins * 8 : QNetwork.ParameterCount,
                 1000000f))
-            throw new InvalidDataException("저장한 길찾기 정책의 알고리즘·공간·파라미터 형식이 맞지 않습니다.");
+            throw new InvalidDataException("저장한 학습한 AI 길찾기 모델의 알고리즘·공간·파라미터 형식이 맞지 않습니다.");
     }
 
     public LearningPolicy CreatePolicy(ContinuousMap map)
     {
         Validate();
-        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.BinCount))
+        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.FineBinCount))
             throw new InvalidDataException("Q-learning 좌표표는 학습한 맵에서만 불러올 수 있습니다.");
         var settings = new LearningSettings();
         LearningPolicy policy;
         if (method == LearningMethod.QLearning)
         {
-            var table = new TabularPolicy(settings, new System.Random(1), map.BinCount);
+            var table = new TabularPolicy(settings, new System.Random(1), map.FineBinCount);
             table.Import(parameters);
             policy = table;
         }
@@ -146,9 +146,9 @@ public sealed class NavigationModel
     {
         Validate();
         route = new List<Vector2> { map.Start };
-        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.BinCount))
+        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.FineBinCount))
         {
-            reason = "Q-learning 좌표표는 학습한 맵에서만 사용할 수 있습니다. 길찾기에서 달리기 코스를 불러와 학습하세요.";
+            reason = "Q-learning 좌표표는 학습한 맵에서만 사용할 수 있습니다. 길찾기에서 같은 맵을 불러와 학습하세요.";
             return false;
         }
 
@@ -161,10 +161,10 @@ public sealed class NavigationModel
             route.Add(position);
             if (!reached) continue;
             if (map.SegmentClear(position, map.Goal)) route.Add(map.Goal);
-            reason = mapKey == map.MapKey() ? "" : "다른 맵에서 학습한 정책을 현재 코스에서 다시 평가했습니다.";
+            reason = mapKey == map.MapKey() ? "" : "다른 맵에서 학습한 모델을 현재 코스에서 다시 평가했습니다.";
             return true;
         }
-        reason = "선택한 학습 정책이 코스 목적지에 도달하는 경로를 만들지 못했습니다.";
+        reason = "선택한 학습한 AI 길찾기 모델이 코스 목적지에 도달하는 경로를 만들지 못했습니다.";
         return false;
     }
 }

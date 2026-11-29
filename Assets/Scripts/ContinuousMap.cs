@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Text;
 using UnityEngine;
 
-public enum ObstacleKind { Wall, Crate, Column, Rock }
+public enum ObstacleKind { Wall, Crate, Column, Rock, Hurdle }
 
 public readonly struct MapObstacle
 {
@@ -29,6 +29,7 @@ public readonly struct MapObstacle
                 case ObstacleKind.Wall: return new Vector2(1.6f, .19f) * Scale;
                 case ObstacleKind.Crate: return new Vector2(.50f, .50f) * Scale;
                 case ObstacleKind.Column: return new Vector2(.36f, .36f) * Scale;
+                case ObstacleKind.Hurdle: return new Vector2(1.53f * Scale, .125f);
                 default: return new Vector2(.57f, .46f) * Scale;
             }
         }
@@ -92,6 +93,7 @@ public sealed class ContinuousMap
     public Vector2 Start { get; private set; }
     public Vector2 Goal { get; private set; }
     public int BinCount => Width * Depth * 4;
+    public int FineBinCount => Width * Depth * 16;
 
     public ContinuousMap(int width = 8, int depth = 8)
     {
@@ -114,11 +116,21 @@ public sealed class ContinuousMap
     }
 
     // 장애물의 보수적인 확장 직사각형과 이동 선분의 교차를 검사한다.
-    public bool SegmentClear(Vector2 from, Vector2 to)
+    public bool SegmentClear(Vector2 from, Vector2 to) => SegmentClearIgnoring(from, to, -1);
+
+    public bool SegmentClearIgnoring(Vector2 from, Vector2 to, int ignoreIndex)
     {
         if (!Inside(from, Radius) || !Inside(to, Radius)) return false;
-        foreach (var obstacle in obstacles)
-            if (obstacle.Intersects(from, to, Radius)) return false;
+        for (int i = 0; i < obstacles.Count; i++)
+            if (i != ignoreIndex && obstacles[i].Intersects(from, to, Radius)) return false;
+        return true;
+    }
+
+    public bool PointClearIgnoring(Vector2 point, int ignoreIndex)
+    {
+        if (!Inside(point, Radius)) return false;
+        for (int i = 0; i < obstacles.Count; i++)
+            if (i != ignoreIndex && obstacles[i].Covers(point, Radius)) return false;
         return true;
     }
 
@@ -224,6 +236,8 @@ public sealed class ContinuousMap
     {
         int x = Mathf.Clamp(Mathf.FloorToInt(position.x * 2f), 0, Width * 2 - 1);
         int z = Mathf.Clamp(Mathf.FloorToInt(position.y * 2f), 0, Depth * 2 - 1);
+        int fx = Mathf.Clamp(Mathf.FloorToInt(position.x * 4f), 0, Width * 4 - 1);
+        int fz = Mathf.Clamp(Mathf.FloorToInt(position.y * 4f), 0, Depth * 4 - 1);
         float bearing = GoalAngle(position);
         float[] values = null;
         if (withFeatures)
@@ -239,7 +253,46 @@ public sealed class ContinuousMap
                 values[4 + a] = SegmentClear(position, position + Direction(angle) * StepLength) ? 0f : 1f;
             }
         }
-        return new PolicyState(z * Width * 2 + x, bearing, values);
+        return new PolicyState(z * Width * 2 + x, fz * Width * 4 + fx, bearing, values);
+    }
+
+    // 0.5단위 격자 BFS로 벽을 우회하는 측지(Geodesic) 거리 맵을 생성해 미로 보상 형성에 활용한다.
+    public float[] GeodesicPotential()
+    {
+        int cols = Width * 2, rows = Depth * 2;
+        var dist = new float[cols * rows];
+        for (int i = 0; i < dist.Length; i++) dist[i] = float.PositiveInfinity;
+
+        int gx = Mathf.Clamp(Mathf.FloorToInt(Goal.x * 2f), 0, cols - 1);
+        int gz = Mathf.Clamp(Mathf.FloorToInt(Goal.y * 2f), 0, rows - 1);
+        int goalBin = gz * cols + gx;
+        dist[goalBin] = 0f;
+        var queue = new Queue<int>();
+        queue.Enqueue(goalBin);
+
+        int[] dx = { 1, -1, 0, 0, 1, 1, -1, -1 };
+        int[] dz = { 0, 0, 1, -1, 1, -1, 1, -1 };
+        float[] cost = { .5f, .5f, .5f, .5f, .7071f, .7071f, .7071f, .7071f };
+
+        while (queue.Count > 0)
+        {
+            int cur = queue.Dequeue();
+            int cx = cur % cols, cz = cur / cols;
+            Vector2 cPos = new Vector2((cx + .5f) * .5f, (cz + .5f) * .5f);
+            for (int d = 0; d < 8; d++)
+            {
+                int nx = cx + dx[d], nz = cz + dz[d];
+                if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+                int nb = nz * cols + nx;
+                float cand = dist[cur] + cost[d];
+                if (cand >= dist[nb]) continue;
+                Vector2 nPos = new Vector2((nx + .5f) * .5f, (nz + .5f) * .5f);
+                if (!PointClear(nPos) || !SegmentClear(cPos, nPos)) continue;
+                dist[nb] = cand;
+                queue.Enqueue(nb);
+            }
+        }
+        return dist;
     }
 
     public string MapKey()
@@ -269,18 +322,18 @@ public sealed class ContinuousMap
         }
 
         var maze = new ContinuousMap(14, 12);
-        // 교대로 열린 가로 벽, 내부 가지와 막다른 통로.
-        AddWall(maze, 2.6f, 3, 0, 1.6f);
-        AddWall(maze, 7.7f, 3, 0, 1.6f);
-        AddWall(maze, 6.35f, 6, 0, 1.48f);
-        AddWall(maze, 11.4f, 6, 0, 1.6f);
-        AddWall(maze, 2.65f, 9, 0, 1.65f);
-        AddWall(maze, 7.75f, 9, 0, 1.6f);
-        AddWall(maze, 4.6f, 4.1f, 90, .49f);
-        AddWall(maze, 10.1f, 4f, 90, .54f);
-        AddWall(maze, 5.5f, 6.97f, 90, .56f);
-        AddWall(maze, 9.4f, 8.1f, 90, .52f);
-        AddWall(maze, 6.4f, 1.9f, 90, .68f);
+        // 교대로 열린 가로 벽, 내부 가지와 막다른 통로 (연속 0.9단위 RL 이동도 통과 가능한 통로 폭 확보).
+        AddWall(maze, 2.6f, 3, 0, 1.55f);
+        AddWall(maze, 7.5f, 3, 0, 1.55f);
+        AddWall(maze, 6.45f, 6, 0, 1.45f);
+        AddWall(maze, 11.4f, 6, 0, 1.55f);
+        AddWall(maze, 2.65f, 9, 0, 1.60f);
+        AddWall(maze, 7.65f, 9, 0, 1.55f);
+        AddWall(maze, 4.6f, 3.80f, 90, .35f);
+        AddWall(maze, 10.1f, 3.78f, 90, .35f);
+        AddWall(maze, 5.5f, 6.72f, 90, .35f);
+        AddWall(maze, 9.4f, 8.28f, 90, .35f);
+        AddWall(maze, 6.4f, 2.00f, 90, .36f);
         maze.TryObstacle(-1, new MapObstacle(ObstacleKind.Column, new Vector2(11.9f, 8.5f)), out _);
         maze.TryObstacle(-1, new MapObstacle(ObstacleKind.Crate, new Vector2(1.9f, 4.7f), 24f), out _);
         maze.TryObstacle(-1, new MapObstacle(ObstacleKind.Rock, new Vector2(9.8f, 10.3f), -18f), out _);

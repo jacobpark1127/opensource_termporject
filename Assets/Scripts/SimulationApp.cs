@@ -40,7 +40,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     }
 
     const int HistoryPageSize = 25;
-    const float TrainingBudgetSeconds = .008f;
+    const float TrainingBudgetSeconds = .012f;
     static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     readonly List<float> rewards = new List<float>();
     readonly Queue<bool> recent = new Queue<bool>();
@@ -59,7 +59,10 @@ public sealed partial class SimulationApp : MonoBehaviour
     string trainingStatus;
     double? trainingSeconds;
     Stopwatch trainingClock;
+    bool navModelSaved;
 
+    public CharacterKind CurrentCharacter { get; private set; } = CharacterKind.Technyong;
+    public GameObject CharacterPrefab => characterPrefab;
     string Name => view.UsesLearning ? SimulationView.LearningNames[(int)view.Learning] : SimulationView.SearchNames[(int)view.Search];
     string ModelPath => Path.Combine(Application.persistentDataPath, "dqn-model.json");
 
@@ -72,7 +75,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         motor.Initialize(this, view, characterPrefab, boardShader);
         world = new GameObject("Pathfinding board").AddComponent<SimulationWorld>();
         world.transform.SetParent(transform, false);
-        world.Build(characterPrefab, boardShader);
+        world.Build(characterPrefab, boardShader, CurrentCharacter);
         RepaintMap(true);
         world.gameObject.SetActive(false);
     }
@@ -83,9 +86,10 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (mouse == null || world == null || motor.Active || view.ModalOpen || !world.gameObject.activeSelf) return;
         var screen = mouse.position.ReadValue();
         bool overToolbar = view.IsOverCameraControls(screen);
-        world.CameraControl.Update(mouse, !overToolbar && cameraEnabled);
-        if (!editing || !view.EditingMap || overToolbar || !mouse.leftButton.wasPressedThisFrame ||
-            !world.CameraControl.TryRay(screen, out var ray) || !world.TryFloor(ray, out var point)) return;
+        bool clickMode = editing && view.EditingMap && !view.PanelCollapsed;
+        world.CameraControl.Update(mouse, !overToolbar && cameraEnabled, !clickMode);
+        if (!clickMode || overToolbar || !world.CameraControl.ConsumeClick(out var clickPos) ||
+            !world.CameraControl.TryRay(clickPos, out var ray) || !world.TryFloor(ray, out var point)) return;
 
         bool changed = mapEditor.Click(point, world.PickObstacle(ray), out string message);
         UpdateMapEditor(changed, message);
@@ -96,9 +100,8 @@ public sealed partial class SimulationApp : MonoBehaviour
     public void OpenSettings()
     {
         editing = cameraEnabled = true;
-        view.SettingsStatus("오른쪽 뷰에서 우클릭 드래그로 회전, 휠로 확대·축소합니다.");
+        view.SettingsStatus("우클릭 드래그: 회전 · 좌클릭 드래그: 이동 · 휠: 확대/축소");
     }
-
 
     public void SelectTool(MapTool tool)
     {
@@ -201,6 +204,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         ClearPolicy();
         world.Highlight(Map, -1);
         view.ShowRun(speed);
+        view.SetPanelCollapsed(true);
         UpdateComparison();
         if (view.UsesLearning)
         {
@@ -248,10 +252,9 @@ public sealed partial class SimulationApp : MonoBehaviour
             !TryNumber("rate", "학습률", .000001f, view.Learning == LearningMethod.QLearning ? 1f : .1f,
                 out settings.LearningRate)) return false;
 
-        if (view.Learning != LearningMethod.Reinforce &&
-            (!TryNumber("epsilon", "초기 탐험률", 0f, 1f, out settings.Epsilon) ||
-             !TryNumber("minimum", "최소 탐험률", 0f, settings.Epsilon, out settings.MinEpsilon) ||
-             !TryNumber("decay", "탐험률 감소율", .000001f, 1f, out settings.EpsilonDecay))) return false;
+        if (!TryNumber("epsilon", "초기 탐험률", 0f, 1f, out settings.Epsilon) ||
+            !TryNumber("minimum", "최소 탐험률", 0f, settings.Epsilon, out settings.MinEpsilon) ||
+            !TryNumber("decay", "탐험률 감소율", .000001f, 1f, out settings.EpsilonDecay)) return false;
 
         if (view.Learning == LearningMethod.QLearning || !view.Manual) return true;
         string[] parts = view.Parameters.text.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -276,7 +279,6 @@ public sealed partial class SimulationApp : MonoBehaviour
         return true;
     }
 
-
     public void TogglePause()
     {
         if (!isTraining) return;
@@ -294,7 +296,69 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (!paused) trainingClock.Start();
         float sliceStarted = Time.realtimeSinceStartup;
         float shownAt = 0f;
-        for (int episode = 1; episode <= learningSettings.Episodes; episode++)
+        float[] geodesic = Map.GeodesicPotential();
+        float shapeScale = Mathf.Clamp(learningSettings.GoalReward * .055f, 0f, 1.8f);
+        int totalEpisodes = learningSettings.Episodes;
+        int maxShown = Mathf.Min(10, totalEpisodes);
+        int displayInterval = totalEpisodes <= 10 ? 1 : Mathf.CeilToInt(totalEpisodes / 8f);
+        float[] bestCheckpoint = null;
+        int bestEvalAttempts = int.MaxValue;
+
+        // 비동기 화면 재생 상태 (빠른 재생 시 최대 10회 중간 장면을 재생하는 동안 백그라운드 학습은 멈추지 않는다)
+        List<Vector2> animTrace = null, pendingTrace = null;
+        int animIdx = 0, animShownCount = 0, pendingEpisode = 0, animEpisode = 0;
+        float animSegProgress = 0f;
+        bool pendingReached = false, animReached = false;
+        var drawnTrace = new List<Vector2>();
+
+        void AdvanceVisualPlayback(float dt)
+        {
+            if (animTrace == null && pendingTrace != null && animShownCount < maxShown)
+            {
+                animTrace = pendingTrace;
+                animEpisode = pendingEpisode;
+                animReached = pendingReached;
+                pendingTrace = null;
+                animIdx = 0;
+                animSegProgress = 0f;
+                animShownCount++;
+                lastShownEpisode = animEpisode;
+                drawnTrace.Clear();
+                if (animTrace.Count > 0)
+                {
+                    drawnTrace.Add(animTrace[0]);
+                    world.Place(animTrace[0]);
+                    world.DrawPaths(before.Points, drawnTrace);
+                }
+            }
+            if (animTrace == null) return;
+            float moveDist = Mathf.Max(1f, view.TrainingSpeed * ContinuousMap.StepLength) * dt;
+            while (moveDist > 0f && animIdx < animTrace.Count - 1)
+            {
+                Vector2 a = animTrace[animIdx], b = animTrace[animIdx + 1];
+                float segLen = Mathf.Max(.001f, Vector2.Distance(a, b));
+                float remain = (1f - animSegProgress) * segLen;
+                if (moveDist >= remain)
+                {
+                    moveDist -= remain;
+                    animIdx++;
+                    animSegProgress = 0f;
+                    drawnTrace.Add(b);
+                    world.PlaceFacing(b, b - a);
+                }
+                else
+                {
+                    animSegProgress += moveDist / segLen;
+                    moveDist = 0f;
+                    world.PlaceFacing(Vector2.Lerp(a, b, animSegProgress), b - a);
+                }
+            }
+            world.DrawPaths(before.Points, drawnTrace);
+            if (animIdx >= animTrace.Count - 1)
+                animTrace = null;
+        }
+
+        for (int episode = 1; episode <= totalEpisodes; episode++)
         {
             while (paused) yield return null;
             currentEpisode = episode;
@@ -302,18 +366,22 @@ public sealed partial class SimulationApp : MonoBehaviour
             var position = Map.Start;
             var observations = Observe(position);
             var trace = new List<Vector2> { position };
-            bool visible = view.FullPlayback || episode <= 2 || episode % 25 == 0 || episode == learningSettings.Episodes;
-            if (visible) lastShownEpisode = episode;
+            bool fullMode = view.FullPlayback;
+            bool isSnapshotEpisode = !fullMode && (episode == 1 || episode % displayInterval == 0 || episode == totalEpisodes);
+            if (fullMode) lastShownEpisode = episode;
             bool reached = false;
-            world.Place(position);
-            world.DrawPaths(before.Points, null);
-            if (visible)
+            var epVisits = new int[Map.BinCount];
+            epVisits[observations.Bin] = 1;
+
+            if (fullMode)
             {
+                animTrace = pendingTrace = null;
+                world.Place(position);
+                world.DrawPaths(before.Points, null);
                 ShowHistory();
                 SetTrainingStatus("출발  ·  새 에피소드를 시작합니다.");
                 yield return Hold(.12f);
             }
-            else SetTrainingStatus($"빠른 학습  ·  실제 {episode}회 학습 중 (화면 마지막 표시: {lastShownEpisode}회)", false);
 
             for (int attempt = 1; attempt <= learningSettings.MaxSteps; attempt++)
             {
@@ -325,23 +393,38 @@ public sealed partial class SimulationApp : MonoBehaviour
                 if (reached) reward += learningSettings.GoalReward;
                 currentReward += reward;
                 var nextState = moved ? Observe(next) : observations;
+                float shaped = reward;
+                if (moved)
+                {
+                    int visits = ++epVisits[nextState.Bin];
+                    float curD = geodesic[observations.Bin];
+                    float nextD = geodesic[nextState.Bin];
+                    float geoProgress = (!float.IsPositiveInfinity(curD) && !float.IsPositiveInfinity(nextD))
+                        ? (curD - nextD) * shapeScale
+                        : 0f;
+                    shaped += geoProgress;
+                    if (visits > 1) shaped -= .18f * Mathf.Min(visits - 1, 3);
+                }
+                else
+                {
+                    epVisits[observations.Bin]++;
+                    if (view.Learning == LearningMethod.QLearning) shaped -= .15f;
+                }
                 bool done = reached || attempt == learningSettings.MaxSteps;
-                policy.Observe(observations, action, reward, nextState, done);
+                policy.Observe(observations, action, shaped, nextState, done);
                 observations = nextState;
                 position = next;
+                if (moved && (fullMode || isSnapshotEpisode)) trace.Add(position);
 
-                if (visible)
+                if (fullMode)
                 {
-                    if (moved)
-                    {
-                        trace.Add(position);
-                        world.DrawPaths(before.Points, trace);
-                    }
+                    if (moved) world.DrawPaths(before.Points, trace);
                     trainingStatus = moved ? $"탐험 중  ·  행동 {attempt} / {learningSettings.MaxSteps}"
                         : $"충돌  ·  행동 {attempt} / {learningSettings.MaxSteps}";
                     if (!moved || Time.realtimeSinceStartup - shownAt > .08f)
                     {
                         SetTrainingStatus(trainingStatus);
+                        view.UpdateNavProgress(episode - 1, totalEpisodes, episode, totalEpisodes, true);
                         shownAt = Time.realtimeSinceStartup;
                     }
                     yield return world.Move(position, action.Angle, () => view.TrainingSpeed * ContinuousMap.StepLength,
@@ -350,7 +433,13 @@ public sealed partial class SimulationApp : MonoBehaviour
                 }
                 else if (Time.realtimeSinceStartup - sliceStarted >= TrainingBudgetSeconds)
                 {
-                    SetTrainingStatus(trainingStatus);
+                    AdvanceVisualPlayback(Time.unscaledDeltaTime);
+                    view.UpdateNavProgress(episode - 1, totalEpisodes, animShownCount, maxShown, true);
+                    if (Time.realtimeSinceStartup - shownAt > .12f)
+                    {
+                        SetTrainingStatus($"백그라운드 학습 진행 중 ({episode}/{totalEpisodes}회) · 중간 장면 {animShownCount}/{maxShown}회");
+                        shownAt = Time.realtimeSinceStartup;
+                    }
                     yield return null;
                     sliceStarted = Time.realtimeSinceStartup;
                 }
@@ -365,14 +454,59 @@ public sealed partial class SimulationApp : MonoBehaviour
             if (reached) recentGoals++;
             if (recent.Count > 50 && recent.Dequeue()) recentGoals--;
             ready = true;
-            if (visible)
+
+            if (isSnapshotEpisode && animShownCount < maxShown)
+            {
+                pendingTrace = trace;
+                pendingEpisode = episode;
+                pendingReached = reached;
+                if (animTrace == null) AdvanceVisualPlayback(0f);
+            }
+
+            if ((reached && bestCheckpoint == null) ||
+                (episode >= totalEpisodes / 2 && (episode % 25 == 0 || episode == totalEpisodes)))
+            {
+                var probe = Evaluate();
+                if (probe.Reached && probe.Attempts <= bestEvalAttempts)
+                {
+                    bestEvalAttempts = probe.Attempts;
+                    bestCheckpoint = policy.Network != null
+                        ? (float[])policy.Network.Parameters.Clone()
+                        : (policy as TabularPolicy)?.Export();
+                }
+            }
+
+            if (fullMode)
             {
                 SetTrainingStatus(reached ? "성공  ·  목적지 도착" : "실패  ·  최대 행동 횟수 도달");
                 ShowHistory();
                 yield return Hold(.36f);
             }
+            else if (Time.realtimeSinceStartup - sliceStarted >= TrainingBudgetSeconds)
+            {
+                AdvanceVisualPlayback(Time.unscaledDeltaTime);
+                view.UpdateNavProgress(episode, totalEpisodes, animShownCount, maxShown, true);
+                if (Time.realtimeSinceStartup - shownAt > .12f)
+                {
+                    ShowHistory();
+                    SetTrainingStatus($"백그라운드 학습 {episode}/{totalEpisodes}회 · 중간 장면 {animShownCount}/{maxShown}회" +
+                        (animEpisode > 0 ? $" (장면 #{animEpisode}: {(animReached ? "도착" : "탐험")})" : ""));
+                    shownAt = Time.realtimeSinceStartup;
+                }
+                yield return null;
+                sliceStarted = Time.realtimeSinceStartup;
+            }
         }
-        EndTraining("학습 완료");
+
+        // 백그라운드 학습이 완료되면 남은 중간 장면 재생을 기다리지 않고 즉시 최종 학습 모델 평가로 넘어간다.
+        animTrace = pendingTrace = null;
+        if (bestCheckpoint != null && !Evaluate().Reached)
+        {
+            if (policy.Network != null) policy.Network.SetParameters(bestCheckpoint);
+            else (policy as TabularPolicy)?.Import(bestCheckpoint);
+        }
+        view.UpdateNavProgress(totalEpisodes, totalEpisodes, animShownCount, maxShown, false);
+        EndTraining("학습 완료 · 최종 모델 시연 시작");
         yield return PlayPolicy();
     }
 
@@ -457,7 +591,28 @@ public sealed partial class SimulationApp : MonoBehaviour
 
     public void Demonstrate()
     {
-        if (running == null && ready) running = StartCoroutine(PlayPolicy());
+        if (running == null && ready)
+        {
+            view.HideNavigationResultModal();
+            view.SetPanelCollapsed(true);
+            running = StartCoroutine(PlayPolicy());
+        }
+    }
+
+    public void ReplayLastNavigation()
+    {
+        if (running != null) return;
+        view.HideNavigationResultModal();
+        if (view.UsesLearning)
+        {
+            if (ready) Demonstrate();
+            return;
+        }
+        motor.Close();
+        world.gameObject.SetActive(true);
+        world.Place(Map.Start);
+        view.SetPanelCollapsed(true);
+        RunSearch();
     }
 
     IEnumerator PlayPolicy()
@@ -471,7 +626,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     {
         UpdateControls(true);
         view.Result(FormatRecord(record, "경로 계산 결과"));
-        view.RunStatus(record.Route.Reached ? "경로를 따라 이동 중입니다." : "학습된 정책의 경로를 시연 중입니다.");
+        view.RunStatus(record.Route.Reached ? "경로를 따라 이동 중입니다." : "학습한 AI의 경로를 시연 중입니다.");
         yield return null;
         if (view.NavigationDrive != 0 && record.Route.Points.Count > 1 && record.Route.Reached)
         {
@@ -498,7 +653,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     {
         running = null;
         view.Result(FormatRecord(record, "실행 결과"));
-        view.RunStatus(record.Motion.HasValue ? record.Motion.Value.Summary : record.Route.Reached ? "테크뇽이 목적지에 도착했습니다." :
+        view.RunStatus(record.Motion.HasValue ? record.Motion.Value.Summary : record.Route.Reached ? "목적지에 도착했습니다." :
             record.Expanded.HasValue ? "현재 가시성 그래프에서 목적지 경로를 찾지 못했습니다." : "최대 이동 횟수 안에 목적지에 도착하지 못했습니다.");
         UpdateControls(false);
 
@@ -511,6 +666,27 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (matches.Count == 30) matches.RemoveAt(0);
         matches.Add(record);
         UpdateComparison();
+
+        bool isLearningRun = !record.Expanded.HasValue;
+        float recentRate = recent.Count > 0 ? (100f * recentGoals / recent.Count) : 0f;
+        view.ShowNavigationResultModal(new NavigationResultSummary(
+            isLearning: isLearningRun,
+            methodName: record.Name,
+            reached: record.Route.Reached,
+            distance: record.Route.Distance,
+            moves: Mathf.Max(0, record.Route.Points.Count - 1),
+            movementSeconds: record.MovementSeconds,
+            motionSummary: record.Motion.HasValue ? record.Motion.Value.Summary : "",
+            completedEpisodes: rewards.Count,
+            targetEpisodes: learningSettings != null ? learningSettings.Episodes : 0,
+            hasSuccessRate: recent.Count > 0,
+            recentSuccessRate: recentRate,
+            trainingSeconds: record.TrainingSeconds,
+            loadedModel: loaded,
+            searchMilliseconds: record.SearchMilliseconds,
+            expandedNodes: record.Expanded,
+            canSave: isLearningRun && ready && policy != null,
+            alreadySaved: navModelSaved));
     }
 
     string FormatRecord(RunRecord record, string heading)
@@ -536,7 +712,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             }
         }
         if (before != null && !record.Expanded.HasValue)
-            text += $"\n하늘색 학습 전: {(before.Reached ? "성공" : "실패")}, {before.Distance:F2}단위\n분홍색: 현재 정책 경로";
+            text += $"\n하늘색 학습 전: {(before.Reached ? "성공" : "실패")}, {before.Distance:F2}단위\n분홍색: 현재 AI 경로";
         return text;
     }
 
@@ -553,7 +729,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         {
             string time = record.SearchMilliseconds.HasValue
                 ? $"탐색 {record.SearchMilliseconds.Value:F3} ms  ·  노드 {record.Expanded}"
-                : record.TrainingSeconds.HasValue ? $"학습 {record.TrainingSeconds.Value:F2}초" : "불러온 정책";
+                : record.TrainingSeconds.HasValue ? $"학습 {record.TrainingSeconds.Value:F2}초" : "불러온 모델";
             return $"{record.Name}  ·  {(record.Route.Reached ? "성공" : "실패")}  ·  {record.Route.Distance:F2}단위  ·  " +
                 $"{Mathf.Max(0, record.Route.Points.Count - 1)}회\n{time}  ·  시연 {record.MovementSeconds:F2}초";
         })));
@@ -609,6 +785,7 @@ public sealed partial class SimulationApp : MonoBehaviour
 
     public void Stop()
     {
+        view?.HideNavigationResultModal();
         if (running == null) return;
         StopCoroutine(running);
         running = null;
@@ -648,7 +825,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     {
         policy = null;
         learningSettings = null;
-        ready = loaded = isTraining = paused = legacyCardinalOnly = legacyAngles = false;
+        ready = loaded = isTraining = paused = legacyCardinalOnly = legacyAngles = navModelSaved = false;
         before = lastRoute = null;
         trainingSeconds = null;
         rewards.Clear();
@@ -748,6 +925,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             : "DQN을 불러왔습니다. 학습된 AI 시연을 눌러 이동을 확인하세요.");
         UpdateControls(false);
     }
+
     static float[] ReadParameters(ModelFile model)
     {
         if (model?.parameters == null || model.hidden != QNetwork.Hidden ||
@@ -758,7 +936,6 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (model.version != 1 || model.input != 8 || model.output != 4 || model.parameters.Length != 212)
             throw new InvalidDataException("지원하지 않는 모델 구조입니다.");
 
-        // 기존 입력 8개와 상하좌우 출력은 같은 순서다. 대각선 출력은 제외한다.
         var converted = new float[QNetwork.ParameterCount];
         Array.Copy(model.parameters, converted, 8 * QNetwork.Hidden);
         Array.Copy(model.parameters, 128, converted, QNetwork.HiddenBias, QNetwork.Hidden);

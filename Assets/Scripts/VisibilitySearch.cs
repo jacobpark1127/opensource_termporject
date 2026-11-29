@@ -11,14 +11,20 @@ public sealed class SearchResult
 
 public static class VisibilitySearch
 {
-    public static SearchResult Find(ContinuousMap map, SearchMethod method)
+    public static SearchResult Find(ContinuousMap map, SearchMethod method, float extraClearance = 0f)
     {
         var vertices = new List<Vector2> { map.Start, map.Goal };
+        float pad = ContinuousMap.Radius + .025f + extraClearance;
         foreach (var obstacle in map.Obstacles)
         for (int i = 0; i < 4; i++)
         {
-            var point = obstacle.Corner(i, ContinuousMap.Radius + .025f);
+            var point = obstacle.Corner(i, pad);
             if (map.PointClear(point)) vertices.Add(point);
+            else if (extraClearance > 0f)
+            {
+                var fallback = obstacle.Corner(i, ContinuousMap.Radius + .025f);
+                if (map.PointClear(fallback)) vertices.Add(fallback);
+            }
         }
 
         // 그래프 간선은 캐릭터의 반경을 고려한 직선 통과가 가능한 경우에만 만든다.

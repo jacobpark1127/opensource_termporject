@@ -7,20 +7,48 @@ public sealed partial class SimulationApp
     MotorSimulation motor;
     NavigationModel latestNavigation;
 
-    public void OpenHome() => ReturnToHub(true);
-    public void OpenMenu() => ReturnToHub(false);
+    public void OpenHome() => ReturnToHub(0);
+    public void OpenCharacterSelect() => ReturnToHub(1);
+    public void OpenMenu() => ReturnToHub(2);
 
-    void ReturnToHub(bool start)
+    public void ChooseCharacterAndOpenMenu(CharacterKind kind)
+    {
+        SetCharacterKind(kind);
+        ReturnToHub(2);
+    }
+
+    public void SetCharacterKind(CharacterKind kind)
+    {
+        bool changed = CurrentCharacter != kind;
+        CurrentCharacter = kind;
+        if (changed)
+        {
+            // 길찾기 물리 걷기가 실행 중이었다면 안전하게 중지하고 새 모델로 전환한다.
+            if (running != null && motor.Active) Stop();
+            world?.SetCharacterKind(kind);
+            if (motor.Active) motor.ApplyCharacterKind(kind);
+        }
+        view?.RefreshCharacterBadge(kind);
+    }
+
+    public void SyncCameraViewport(bool fullScreen)
+    {
+        world?.CameraControl?.SetFullScreen(fullScreen);
+        motor?.SetFullScreen(fullScreen);
+    }
+
+    void ReturnToHub(int hubIndex)
     {
         Stop();
         motor.Close();
         editing = cameraEnabled = false;
         world.gameObject.SetActive(false);
-        view.ShowMenuScreen(start);
+        view.ShowHubScreen(hubIndex);
     }
 
     public void OpenNavigation()
     {
+        Stop();
         motor.Close();
         world.gameObject.SetActive(true);
         RepaintMap();
@@ -49,7 +77,8 @@ public sealed partial class SimulationApp
     }
 
     public void LoadCourseMap() =>
-        ReplaceMap(RunningCourse.CreateMap(), "달리기 코스의 길찾기 맵을 열었습니다. 낮은 장애물은 최종 코스에서 처리합니다.");
+        ReplaceMap(RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0)),
+            "달리기 코스의 기본 장애물 맵을 열었습니다. 허들을 포함한 코스 편집은 최종 장애물 달리기에서 할 수 있습니다.");
 
     public void SaveMap()
     {
@@ -113,25 +142,39 @@ public sealed partial class SimulationApp
         catch (Exception ex)
         {
             model = null;
-            message = "사용할 길찾기 학습 정책이 없습니다. " + ex.Message;
+            message = "사용할 학습한 AI 길찾기 모델이 없습니다. " + ex.Message;
             return false;
         }
     }
 
     public void SaveNavigation()
     {
+        SaveNavigationInline(out _);
+    }
+
+    public bool SaveNavigationInline(out string message)
+    {
         if (!ready || running != null || policy == null)
         {
-            view.RunStatus("시연이 끝난 뒤, 학습 또는 불러온 정책을 저장할 수 있습니다.");
-            return;
+            message = "시연이 끝난 뒤, 학습 또는 불러온 모델을 저장할 수 있습니다.";
+            view.RunStatus(message);
+            return false;
         }
         try
         {
             RememberNavigation();
             DataFiles.Save("navigation-model", latestNavigation);
-            view.RunStatus("길찾기 학습 정책을 저장했습니다.");
+            navModelSaved = true;
+            message = "길찾기 AI 정책을 파일로 저장했습니다. (navigation-model.json)";
+            view.RunStatus(message);
+            return true;
         }
-        catch (Exception ex) { view.RunStatus("길찾기 저장 실패. " + ex.Message); }
+        catch (Exception ex)
+        {
+            message = "길찾기 저장 실패: " + ex.Message;
+            view.RunStatus(message);
+            return false;
+        }
     }
 
     public void OpenSavedNavigation()
@@ -155,8 +198,8 @@ public sealed partial class SimulationApp
             lastRoute = Evaluate();
             world.DrawPaths(null, lastRoute.Points);
             view.TrainedValues(ParameterText("불러온 가중치와 편향", policy.Network?.Parameters));
-            UpdateTrainingView(model.mapKey == Map.MapKey() ? "정책을 불러왔습니다. 시연을 실행하세요."
-                : "다른 맵에서 학습한 정책입니다. 현재 맵에서의 결과는 달라질 수 있습니다.");
+            UpdateTrainingView(model.mapKey == Map.MapKey() ? "모델을 불러왔습니다. 학습된 AI 시연을 실행하세요."
+                : "다른 맵에서 학습한 모델입니다. 현재 맵에서의 결과는 달라질 수 있습니다.");
             UpdateComparison();
             UpdateControls(false);
         }
