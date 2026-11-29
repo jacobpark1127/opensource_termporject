@@ -23,7 +23,7 @@ public sealed partial class SimulationView
     readonly Button[] settingsTabs, mapTools, obstacleKinds, playbackChoices;
     readonly RectTransform ai, search, epsilon, network, manual, aiResult, weights;
     readonly Button[] methods, learning, searches, initialization;
-    readonly Button stop, demo, save, load, historyPrev, historyNext, openModel, showWeights;
+    readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights;
     readonly Dictionary<string, InputField> inputs = new Dictionary<string, InputField>();
     readonly string[] learningRates = { "0.15", "0.005", "0.02" };
     public bool UsesLearning { get; private set; } = true;
@@ -147,9 +147,10 @@ public sealed partial class SimulationView
         MakeButton(settingsFoot, "시뮬레이션 시작", app.StartSimulation, true, 44);
 
         run = Side(root, "Simulation");
-        var runHead = Region(run, "Simulation header", 1f, 1f, 14, -282, -14, -12);
+        var runHead = Region(run, "Simulation header", 1f, 1f, 14, -338, -14, -12);
         Vertical(runHead, 5);
         Label(runHead, "시뮬레이션 결과", 27, 35);
+        NavigationButtons(runHead, app);
         var navigation = Row(runHead);
         MakeButton(navigation, "설정으로 돌아가기", app.BackToSettings);
         stop = MakeButton(navigation, "중지", app.Stop);
@@ -167,11 +168,12 @@ public sealed partial class SimulationView
             Paint(playbackChoices, index);
         });
         Paint(playbackChoices, 0);
+        Label(trainingPanel, "빠른 재생: 1·2회, 25회마다, 마지막 회만 표시 (모든 회 학습)", 13, 18, muted);
         trainingSpeedLabel = Label(trainingPanel, "", 15, 21, muted);
         trainingSlider = MakeSlider(trainingPanel, 2, 100, 72);
         trainingSlider.onValueChanged.AddListener(_ => UpdateTrainingSpeed());
         UpdateTrainingSpeed();
-        var output = Scroll(run, "Simulation results", 60, 157);
+        var output = Scroll(run, "Simulation results", 60, 190);
         resultsScroll = (RectTransform)output.parent.parent;
         result = Label(output, "", 17, 0);
         aiResult = Group(output, "Learning results");
@@ -179,7 +181,7 @@ public sealed partial class SimulationView
         demo = MakeButton(actions, "학습된 AI 시연", app.Demonstrate, true);
         MakeButton(actions, "학습 초기화", app.ResetLearning);
         var fileActions = Row(aiResult);
-        MakeButton(fileActions, "길찾기 정책 저장", app.SaveNavigation);
+        saveNavigation = MakeButton(fileActions, "길찾기 정책 저장", app.SaveNavigation);
         save = MakeButton(fileActions, "DQN 모델 저장", app.Save);
         load = MakeButton(fileActions, "DQN 모델 불러오기", app.Load);
         var historyActions = Row(aiResult);
@@ -264,7 +266,7 @@ public sealed partial class SimulationView
     {
         trainingPanel.gameObject.SetActive(training);
         pause.GetComponentInChildren<Text>().text = paused ? "재개" : "일시정지";
-        resultsScroll.offsetMax = new Vector2(resultsScroll.offsetMax.x, training ? -282f : -157f);
+        resultsScroll.offsetMax = new Vector2(resultsScroll.offsetMax.x, training ? -340f : -190f);
     }
 
     void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"학습 재생 속도  {TrainingSpeed:F0} 행동/초";
@@ -317,6 +319,7 @@ public sealed partial class SimulationView
         showWeights.interactable = !string.IsNullOrEmpty(weightsBefore.text) || !string.IsNullOrEmpty(weightsAfter.text);
         stop.interactable = busy;
         demo.interactable = !busy && ready;
+        saveNavigation.interactable = !busy && ready;
         save.gameObject.SetActive(dqn);
         load.gameObject.SetActive(dqn);
         save.interactable = !busy && ready;

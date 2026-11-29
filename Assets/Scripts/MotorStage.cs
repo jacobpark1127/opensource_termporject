@@ -27,6 +27,8 @@ public sealed class MotorStage : IDisposable
     {
         this.unlit = unlit != null ? unlit : Shader.Find("Universal Render Pipeline/Unlit");
         lit = Shader.Find("Universal Render Pipeline/Lit");
+        if (lit == null && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null)
+            lit = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultShader;
         scene = SceneManager.CreateScene("Motor Physics " + Guid.NewGuid().ToString("N"),
             new CreateSceneParameters(LocalPhysicsMode.Physics3D));
         Physics = scene.GetPhysicsScene();

@@ -54,7 +54,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     Coroutine running;
     Route before, lastRoute;
     bool editing, ready, isTraining, paused;
-    int recentGoals, historyStart, currentEpisode;
+    int recentGoals, historyStart, currentEpisode, lastShownEpisode;
     float currentReward;
     string trainingStatus;
     double? trainingSeconds;
@@ -303,6 +303,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             var observations = Observe(position);
             var trace = new List<Vector2> { position };
             bool visible = view.FullPlayback || episode <= 2 || episode % 25 == 0 || episode == learningSettings.Episodes;
+            if (visible) lastShownEpisode = episode;
             bool reached = false;
             world.Place(position);
             world.DrawPaths(before.Points, null);
@@ -312,7 +313,7 @@ public sealed partial class SimulationApp : MonoBehaviour
                 SetTrainingStatus("출발  ·  새 에피소드를 시작합니다.");
                 yield return Hold(.12f);
             }
-            else SetTrainingStatus("빠른 학습  ·  이 에피소드의 움직임은 생략합니다.", false);
+            else SetTrainingStatus($"빠른 학습  ·  실제 {episode}회 학습 중 (화면 마지막 표시: {lastShownEpisode}회)", false);
 
             for (int attempt = 1; attempt <= learningSettings.MaxSteps; attempt++)
             {
@@ -388,7 +389,10 @@ public sealed partial class SimulationApp : MonoBehaviour
     {
         trainingStatus = message;
         if (!refresh) return;
-        view.Result($"{Name}   ·   에피소드 {currentEpisode} / {learningSettings.Episodes}\n현재 누적 보상 {currentReward:F2}\n{TrainingSummary()}");
+        string displayNote = view.FullPlayback
+            ? $"화면 표시: 전체 ({currentEpisode}회)"
+            : $"화면 마지막 표시: {(lastShownEpisode > 0 ? lastShownEpisode + "회" : "대기")}  ·  실제 학습: {currentEpisode}회";
+        view.Result($"{Name}   ·   실제 학습 에피소드 {currentEpisode} / {learningSettings.Episodes}\n{displayNote}\n현재 누적 보상 {currentReward:F2}\n{TrainingSummary()}");
         view.RunStatus(message);
     }
 
@@ -649,7 +653,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         trainingSeconds = null;
         rewards.Clear();
         recent.Clear();
-        recentGoals = historyStart = currentEpisode = 0;
+        recentGoals = historyStart = currentEpisode = lastShownEpisode = 0;
         ShowHistory();
         view.InitialValues("");
         view.TrainedValues("");
@@ -725,6 +729,8 @@ public sealed partial class SimulationApp : MonoBehaviour
     void InstallModel(ModelFile model, float[] parameters, int maxSteps)
     {
         ClearPolicy();
+        motor.Close();
+        world.gameObject.SetActive(true);
         learningSettings = new LearningSettings { MaxSteps = maxSteps, InitialParameters = parameters };
 
         legacyCardinalOnly = model.version == 1 || model.cardinalOnly;

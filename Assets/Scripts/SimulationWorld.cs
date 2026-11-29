@@ -19,6 +19,8 @@ public sealed class SimulationWorld : MonoBehaviour
     {
         surfaceShader = boardShader != null ? boardShader : Shader.Find("Universal Render Pipeline/Unlit");
         litShader = Shader.Find("Universal Render Pipeline/Lit");
+        if (litShader == null && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null)
+            litShader = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultShader;
         var cameraObject = new GameObject("Orbit camera", typeof(Camera));
         cameraObject.transform.SetParent(transform, false);
         CameraControl = new MapCamera(cameraObject.GetComponent<Camera>());

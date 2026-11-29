@@ -55,7 +55,7 @@ public sealed partial class SimulationView
         motorSpeed.onValueChanged.AddListener(_ => UpdateMotorSpeed());
         UpdateMotorSpeed();
 
-        var content = Scroll(motorPanel, "Physics form", 218, 176);
+        var content = Scroll(motorPanel, "Physics form", 228, 176);
         motorPractice = Group(content, "Practice settings");
         motorWalkGoal = Group(motorPractice, "Walk goal");
         var goalRow = Row(motorWalkGoal);
@@ -98,12 +98,16 @@ public sealed partial class SimulationView
             Paint(motorSources, index);
         });
         Paint(motorSources, 0);
-        Label(motorPractice, "준비 제어기는 손으로 설정한 관절 동작입니다. 학습 성공은 보장되지 않으며 배속은 기기 성능에 따라 낮아질 수 있습니다.", 14, 72, muted);
+        Label(motorPractice, "준비 제어기는 미리 학습된 AI 모델이 아닌 수동 관절 동작입니다. 추천 설정값만으로 학습이 완료되지 않으며, 학습 성공은 보장되지 않고 배속은 기기 성능에 따라 낮아질 수 있습니다.", 14, 86, muted);
         MakeButton(motorPractice, "추천값 불러오기", () =>
         {
             MotorTask kind = previousMotorTask.Value;
             Confirm("추천 설정값을 현재 설정에 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경됩니다. 직접 입력한 초기값은 지우고 무작위로 초기화합니다.",
-                "적용", "취소", () => ApplyMotorSettings(MotorSettings.Recommended(kind)));
+                "적용", "취소", () =>
+                {
+                    ApplyMotorSettings(MotorSettings.Recommended(kind));
+                    MotorStatus("추천 설정값을 적용했습니다. 추천값만으로 학습이 완료된 것은 아니며, 값을 수정한 뒤 학습을 시작할 수 있습니다.", "");
+                });
         });
 
         motorCourse = Group(content, "Course settings");
@@ -138,14 +142,14 @@ public sealed partial class SimulationView
         Label(motorCourse, "분홍 경로의 방향을 걷기 제어기에 전달합니다. 주황색 낮은 장애물에서 점프로 전환합니다.", 15, 56, muted);
         Label(motorCourse, "학습 정책을 고르면 이번 세션 또는 저장 파일의 결과를 사용합니다. 준비 제어기도 장애물을 넘는 데 실패할 수 있습니다.", 15, 65, muted);
 
-        var bottom = Region(motorPanel, "Physics results", 0, 0, 14, 8, -14, 214);
+        var bottom = Region(motorPanel, "Physics results", 0, 0, 14, 8, -14, 224);
         Vertical(bottom, 5);
         var actions = Row(bottom);
         motorStart = MakeButton(actions, "학습 시작", motor.StartTraining, true, 39);
         motorDemo = MakeButton(actions, "시연 실행", motor.Demonstrate, false, 39);
         motorCourseStart = MakeButton(actions, "최종 달리기 실행", motor.StartCourse, true, 39);
         motorStatus = Label(bottom, "", 16, 54);
-        motorMetrics = Label(bottom, "", 15, 108, muted);
+        motorMetrics = Label(bottom, "", 15, 116, muted);
         motorPanel.gameObject.SetActive(false);
     }
 
@@ -373,6 +377,7 @@ public sealed partial class SimulationView
         var files = Row(panel);
         MakeButton(files, "설정 저장", app.SaveNavigationSettings);
         MakeButton(files, "설정 불러오기", app.LoadNavigationSettings);
+        Label(panel, "추천 설정값은 참고용 기본값이며, 적용만으로 학습이 완료되지는 않습니다.", 14, 38, muted);
         MakeButton(panel, "추천값 불러오기", () =>
             Confirm("추천 설정값을 현재 설정에 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경됩니다. 신경망 직접 입력값은 지우고 무작위로 초기화합니다.",
                 "적용", "취소", ApplyNavigationRecommendations));
@@ -383,12 +388,13 @@ public sealed partial class SimulationView
         Set("goal", 10f); Set("collision", -1f); Set("move", -.05f);
         Set("episodes", 500); Set("steps", 100);
         Set("rate", Learning == LearningMethod.QLearning ? .15f : Learning == LearningMethod.Dqn ? .005f : .02f);
+        learningRates[(int)Learning] = inputs["rate"].text;
         Set("epsilon", 1f); Set("minimum", .05f); Set("decay", .995f); Set("speed", 3f);
         Parameters.text = "";
         Manual = false;
         trainingSlider.value = 72f;
         RefreshSettings();
-        SettingsStatus("추천값을 적용했습니다. 학습을 시작하기 전에 수정할 수 있습니다.");
+        SettingsStatus("추천 설정값을 적용했습니다. 추천값만으로 학습이 완료된 것은 아니며, 값을 수정한 뒤 학습을 시작할 수 있습니다.");
     }
 
     public NavigationPreferences CaptureNavigationSettings() => new NavigationPreferences
@@ -400,8 +406,13 @@ public sealed partial class SimulationView
 
     public void UseLearningMethod(LearningMethod method)
     {
+        if (Learning != method)
+        {
+            learningRates[(int)Learning] = inputs["rate"].text;
+            Learning = method;
+            inputs["rate"].text = learningRates[(int)method];
+        }
         UsesLearning = true;
-        Learning = method;
         RefreshSettings();
     }
 
@@ -417,6 +428,7 @@ public sealed partial class SimulationView
         Search = data.search;
         NavigationDrive = data.drive;
         for (int i = 0; i < NavigationFields.Length; i++) inputs[NavigationFields[i]].text = data.values[i];
+        learningRates[(int)Learning] = inputs["rate"].text;
         Parameters.text = data.parameters ?? "";
         Paint(navigationDrive, NavigationDrive);
         RefreshSettings();

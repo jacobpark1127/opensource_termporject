@@ -568,6 +568,12 @@ public sealed class MotorSimulation : MonoBehaviour
     void CompleteEpisode(bool success, string result)
     {
         if (stage.Fell) reward += settings.fall;
+        else if (task == MotorTask.Jump && !success)
+        {
+            if (stage.HurdleContact) reward += settings.fall * .25f;
+            if (airborne && Horizontal(stage.Rig.Position).y > JumpDemoZ + .31f && stage.Rig.Upright <= .64f)
+                reward += settings.fall * .35f;
+        }
         if (success) reward += task == MotorTask.Jump ? settings.landing : 5f;
         optimizer.Observe(reward);
         episodes++;

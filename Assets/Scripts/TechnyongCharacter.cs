@@ -59,6 +59,10 @@ public sealed class TechnyongCharacter : MonoBehaviour
     Material ColorMaterial(Color color)
     {
         var shader = bodyShader != null ? bodyShader : Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null)
+            shader = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultShader;
+        if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
+        if (shader == null) shader = Shader.Find("Standard");
         var material = new Material(shader) { color = color };
         material.SetFloat("_Smoothness", .22f);
         materials.Add(material);
