@@ -27,7 +27,7 @@ public sealed class MotorStage : IDisposable
 
     readonly bool headless;
 
-    public MotorStage(CharacterKind character, GameObject technyongPrefab, Shader unlit, int width, int depth, bool fullScreen = false, bool headless = false)
+    public MotorStage(CharacterKind character, GameObject technyongPrefab, Shader unlit, int width, int depth, Rect viewport, bool headless = false)
     {
         this.headless = headless;
         this.unlit = headless ? null : (unlit != null ? unlit : Shader.Find("Universal Render Pipeline/Unlit"));
@@ -71,7 +71,7 @@ public sealed class MotorStage : IDisposable
             var camera = new GameObject("Motor camera", typeof(Camera)).GetComponent<Camera>();
             camera.transform.SetParent(root.transform, false);
             Camera = new MapCamera(camera);
-            Camera.SetFullScreen(fullScreen);
+            Camera.SetViewport(viewport);
             Camera.Frame(width, depth);
         }
     }

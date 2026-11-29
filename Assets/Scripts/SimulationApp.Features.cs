@@ -31,10 +31,10 @@ public sealed partial class SimulationApp
         view?.RefreshCharacterBadge(kind);
     }
 
-    public void SyncCameraViewport(bool fullScreen)
+    public void SyncCameraViewport(Rect viewport)
     {
-        world?.CameraControl?.SetFullScreen(fullScreen);
-        motor?.SetFullScreen(fullScreen);
+        world?.CameraControl?.SetViewport(viewport);
+        motor?.SetViewport(viewport);
     }
 
     void ReturnToHub(int hubIndex)

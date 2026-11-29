@@ -17,8 +17,9 @@ public sealed partial class SimulationView
     readonly Color accent = UiKit.Accent;
     readonly Font font;
     readonly SimulationApp app;
-    readonly RectTransform home, characterSelect, settings, run, mapForm, algorithmForm, cameraToolbar, trainingPanel, resultsScroll;
-    readonly RectTransform topHud, hudStatusBox;
+    readonly RectTransform root, home, characterSelect, settings, run, mapForm, algorithmForm, cameraToolbar, trainingPanel;
+    readonly RectTransform topHud;
+    readonly List<(RectTransform frame, RectTransform content, float width)> centeredCards = new();
     readonly Text hudBadge, hudDetail;
     readonly UiKit.ProgressBar hudProgressBar, navProgressBar;
     readonly Text navProgressLabel;
@@ -35,10 +36,13 @@ public sealed partial class SimulationView
     readonly TooltipController tooltip;
     readonly CharacterPreviewStudio previewStudio;
     readonly CharacterSelectCardFx technyongSelectCard, humanSelectCard;
+    readonly LayoutElement technyongPreviewSize, humanPreviewSize;
     readonly Image charSelectBackdrop;
     readonly Button charSelectBackBtn;
     bool characterSelectLocked, characterSelectOverlayMode;
     RectTransform activeSidePanel;
+    Vector2 layoutSize;
+    public UnityEngine.Rect CameraViewport { get; private set; } = MapCamera.FullViewport;
     public bool UsesLearning { get; private set; } = true;
     public LearningMethod Learning { get; private set; } = LearningMethod.Dqn;
     public SearchMethod Search { get; private set; }
@@ -73,10 +77,10 @@ public sealed partial class SimulationView
         canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
         var scaler = canvas.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1440, 900);
-        scaler.matchWidthOrHeight = .5f;
+        scaler.referenceResolution = new Vector2(420, 900);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
 
-        var root = (RectTransform)canvas.transform;
+        root = (RectTransform)canvas.transform;
         tooltip = canvas.AddComponent<TooltipController>();
         tooltip.Initialize(root, font);
         previewStudio = canvas.AddComponent<CharacterPreviewStudio>();
@@ -85,10 +89,7 @@ public sealed partial class SimulationView
         // ===== 1. 시작 화면 =====
         home = Box(root, "Start screen", UiKit.Backdrop);
         Fill(home);
-        var card = RoundedBox(home, "Start card", UiKit.PanelBg);
-        UiKit.AddBorder(card, UiKit.CardBorder);
-        Center(card, new Vector2(520, 0), autoHeight: true);
-        Vertical(card, 14, 36, centered: true);
+        var card = CenteredCard(home, "Start card", 520, 12, 28, out _);
         Label(card, "테크뇽 AI 학습 시뮬레이터", 30, 42, ink, TextAnchor.MiddleCenter, bold: true);
         Label(card, "강화학습 길찾기, 물리 관절 걷기·점프 학습, 장애물 코스를\nUnity 3D 환경에서 직접 실험할 수 있습니다.", 14, 0, muted, TextAnchor.MiddleCenter, lineSpacing: 1.3f);
         UiKit.AddSpacer(card, 2);
@@ -100,15 +101,14 @@ public sealed partial class SimulationView
         characterSelect = Box(root, "Character select", UiKit.Backdrop);
         charSelectBackdrop = characterSelect.GetComponent<Image>();
         Fill(characterSelect);
-        var charCard = RoundedBox(characterSelect, "Character card", UiKit.PanelBg);
-        UiKit.AddBorder(charCard, UiKit.CardBorder);
-        Center(charCard, new Vector2(736, 0), autoHeight: true);
-        Vertical(charCard, 20, 34, centered: true);
+        var charCard = CenteredCard(characterSelect, "Character card", 736, 16, 24, out _);
         Label(charCard, "캐릭터 선택창", 28, 38, ink, TextAnchor.MiddleCenter, bold: true);
 
-        var charRow = Row(charCard, 24, forceExpandHeight: true);
-        technyongSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Technyong, "테크뇽", previewStudio.TechnyongTexture);
-        humanSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Human, "사람모델", previewStudio.HumanTexture);
+        var charRow = Row(charCard, 12, forceExpandHeight: true);
+        technyongSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Technyong, "테크뇽",
+            previewStudio.TechnyongTexture, out technyongPreviewSize);
+        humanSelectCard = BuildCharacterSelectCard(charRow, CharacterKind.Human, "사람모델",
+            previewStudio.HumanTexture, out humanPreviewSize);
 
         var backRow = Rect(charCard, "BackButtonRow");
         var backHlg = backRow.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -128,14 +128,13 @@ public sealed partial class SimulationView
 
         // ===== 3. 길찾기 설정 패널 =====
         settings = Side(root, "Settings");
-        var settingsHead = Region(settings, "Settings header", 1f, 1f, 14, -138, -14, -12);
-        Vertical(settingsHead, 7);
+        var settingsHead = PanelHeader(settings, "Settings header");
         MakePanelTitleRow(settingsHead, "길찾기 학습 및 알고리즘", out _);
         NavigationButtons(settingsHead, app);
         settingsTabs = Choices(settingsHead, new[] { "맵 편집", "알고리즘 설정" }, index => SelectPage(index == 0), segmented: true);
-        AddHeaderRule(settings, 140f);
+        UiKit.AddDivider(settings);
 
-        mapForm = Scroll(settings, "Map editor", 104, 142);
+        mapForm = PanelScroll(settings, "Map editor");
         var mapSizeBlock = SectionBlock(mapForm, "맵 크기 및 프리셋", first: true);
         var dimensions = Row(mapSizeBlock, 8);
         Field(Group(dimensions, "Width"), "width", "가로 (6~32)", "8");
@@ -164,7 +163,7 @@ public sealed partial class SimulationView
         MakeButton(scaleRow, "배율 적용", app.ResizeObstacle, false, 32);
         Label(mapEditBlock, "초록 원은 출발지, 주황 깃발은 목적지입니다. 우클릭 드래그로 회전, 좌클릭 드래그로 화면을 이동합니다.", 12, 0, muted);
 
-        algorithmForm = Scroll(settings, "Algorithm settings", 104, 142);
+        algorithmForm = PanelScroll(settings, "Algorithm settings");
         var form = algorithmForm;
 
         var modeBlock = SectionBlock(form, "길찾기 방식", first: true);
@@ -224,25 +223,27 @@ public sealed partial class SimulationView
         MakeButton(runOptBlock, "저장한 AI 길찾기 시연", app.OpenSavedNavigation);
         BuildNavigationFeatures(runOptBlock, app);
 
-        var settingsFoot = MakeFooterDock(settings, "Settings footer", 104f);
-        settingsStatus = MakeSingleLineFooterStatus(settingsFoot);
+        var settingsFoot = MakeFooterDock(settings, "Settings footer");
+        settingsStatus = MakeFooterStatus(settingsFoot);
         MakeButton(settingsFoot, "시뮬레이션 시작", app.StartSimulation, true, 44);
 
         // ===== 4. 길찾기 실행·결과 패널 =====
         run = Side(root, "Simulation");
-        var runHead = Region(run, "Simulation header", 1f, 1f, 14, -366, -14, -12);
-        Vertical(runHead, 6);
+        var runHead = PanelHeader(run, "Simulation header");
         MakePanelTitleRow(runHead, "시뮬레이션 결과", out _);
         NavigationButtons(runHead, app);
         var navigation = Row(runHead, 6);
         MakeButton(navigation, "설정으로 돌아가기", app.BackToSettings);
         stop = MakeButton(navigation, "중지", app.Stop);
-        speedLabel = Label(runHead, "", 13, 20, muted);
-        speedSlider = MakeSlider(runHead);
+        UiKit.AddDivider(run);
+        var output = PanelScroll(run, "Simulation results");
+        var playbackControls = Group(output, "Playback controls");
+        speedLabel = Label(playbackControls, "", 13, 20, muted, TextAnchor.MiddleCenter);
+        speedSlider = MakeSlider(playbackControls);
         speedSlider.onValueChanged.AddListener(_ => UpdateSpeedLabel());
         UpdateSpeedLabel();
 
-        trainingPanel = SectionBlock(runHead, "백그라운드 학습 및 재생");
+        trainingPanel = SectionBlock(output, "백그라운드 학습 및 재생");
         navProgressLabel = Label(trainingPanel, "학습 대기 중", 12, 18, muted);
         navProgressBar = UiKit.CreateProgressBar(trainingPanel, 7f);
         var playback = Row(trainingPanel, 6);
@@ -259,9 +260,7 @@ public sealed partial class SimulationView
         trainingSlider.onValueChanged.AddListener(_ => UpdateTrainingSpeed());
         UpdateTrainingSpeed();
 
-        var output = Scroll(run, "Simulation results", 56, 194);
-        resultsScroll = (RectTransform)output.parent.parent;
-        var resBlock = SectionBlock(output, "실행 요약", first: true);
+        var resBlock = SectionBlock(output, "실행 요약");
         result = Label(resBlock, "", 14, 0, ink);
         aiResult = Group(output, "Learning results");
         var aiActionBlock = SectionBlock(aiResult, "학습 모델 관리");
@@ -285,8 +284,8 @@ public sealed partial class SimulationView
         weightsAfter = Label(weights, "", 12, 0, muted);
         weights.gameObject.SetActive(false);
 
-        var runFoot = MakeFooterDock(run, "Simulation footer", 56f, verticalPad: 10);
-        runStatus = MakeSingleLineFooterStatus(runFoot, height: 32f);
+        var runFoot = MakeFooterDock(run, "Simulation footer");
+        runStatus = MakeFooterStatus(runFoot);
 
         // ===== 5. 상단 플로팅 HUD =====
         topHud = RoundedBox(root, "Top Floating HUD", UiKit.HudGlass);
@@ -308,14 +307,10 @@ public sealed partial class SimulationView
         hudBadge = Label(hudTopRow, "시뮬레이션 준비", 13, 18, ink, TextAnchor.MiddleLeft, bold: true);
         hudDetail = Label(hudTopRow, "", 12, 18, muted, TextAnchor.MiddleRight);
         hudProgressBar = UiKit.CreateProgressBar(topHud, 6f);
-        hudStatusBox = topHud;
         topHud.gameObject.SetActive(false);
 
         cameraToolbar = RoundedBox(root, "Camera HUD", UiKit.HudGlass);
         UiKit.AddBorder(cameraToolbar, UiKit.CardBorder);
-        cameraToolbar.anchorMin = cameraToolbar.anchorMax = Vector2.one;
-        cameraToolbar.offsetMin = new Vector2(-408, -50);
-        cameraToolbar.offsetMax = new Vector2(-12, -12);
         var camLayout = cameraToolbar.gameObject.AddComponent<HorizontalLayoutGroup>();
         camLayout.padding = new RectOffset(5, 5, 4, 4);
         camLayout.spacing = 5;
@@ -343,16 +338,13 @@ public sealed partial class SimulationView
         MapTools(MapTool.Select, ObstacleKind.Wall, null);
         TrainingControls(false, false);
         RefreshCharacterBadge(app.CurrentCharacter);
+        UpdateLayout();
     }
 
     Button MakeFloatingButton(RectTransform root, string caption, Action action)
     {
         var rect = RoundedBox(root, caption, Color.white);
         UiKit.AddBorder(rect, UiKit.CardBorder);
-        rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
-        rect.pivot = new Vector2(0f, 1f);
-        rect.anchoredPosition = new Vector2(14f, -12f);
-        rect.sizeDelta = new Vector2(114f, 38f);
         var control = rect.gameObject.AddComponent<Button>();
         control.targetGraphic = rect.GetComponent<Image>();
         UiKit.StyleButton(control, true);
@@ -368,8 +360,7 @@ public sealed partial class SimulationView
         hudBadge.text = badge;
         hudDetail.text = detail;
         hudProgressBar.Set(progress, progress >= .999f ? UiKit.Success : UiKit.Accent);
-        float centerX = PanelCollapsed ? 0f : 1440f * MapCamera.PanelWidth * .5f;
-        topHud.anchoredPosition = new Vector2(centerX, -12f);
+        PositionCameraControls();
     }
 
     public void UpdateNavProgress(int done, int total, int shown, int maxShown, bool active)
@@ -458,18 +449,12 @@ public sealed partial class SimulationView
         {
             activeSidePanel.gameObject.SetActive(!collapsed);
             reopenPanel.gameObject.SetActive(collapsed);
-            app?.SyncCameraViewport(collapsed);
         }
         else
         {
             reopenPanel.gameObject.SetActive(false);
-            app?.SyncCameraViewport(false);
         }
-        if (topHud.gameObject.activeSelf)
-        {
-            float centerX = collapsed ? 0f : 1440f * MapCamera.PanelWidth * .5f;
-            topHud.anchoredPosition = new Vector2(centerX, -12f);
-        }
+        PositionCameraControls();
     }
 
     public void SetDimensions(int width, int depth)
@@ -490,7 +475,6 @@ public sealed partial class SimulationView
     {
         trainingPanel.gameObject.SetActive(training);
         pause.GetComponentInChildren<Text>().text = paused ? "재개" : "일시정지";
-        resultsScroll.offsetMax = new Vector2(resultsScroll.offsetMax.x, training ? -370f : -194f);
         if (!training) UpdateTrainingHud(false, "", "", 0f);
     }
 
@@ -558,16 +542,87 @@ public sealed partial class SimulationView
     RectTransform Side(RectTransform parent, string name)
     {
         var rect = Box(parent, name, UiKit.PanelBg);
+        Vertical(rect, 0);
         rect.anchorMin = Vector2.zero;
-        rect.anchorMax = new Vector2(MapCamera.PanelWidth, 1f);
         rect.offsetMin = rect.offsetMax = Vector2.zero;
-        var edge = Box(rect, "RightEdge", UiKit.CardBorder);
-        edge.anchorMin = new Vector2(1f, 0f);
-        edge.anchorMax = Vector2.one;
-        edge.offsetMin = new Vector2(-1f, 0f);
-        edge.offsetMax = Vector2.zero;
-        edge.GetComponent<Image>().raycastTarget = false;
         return rect;
+    }
+
+    public void UpdateLayout()
+    {
+        Vector2 size = root.rect.size;
+        if (size.x <= 0f || size.y <= 0f) return;
+
+        if (layoutSize != size)
+        {
+            layoutSize = size;
+            Vector2 panelEnd = CompactLayout ? new Vector2(1f, .60f) :
+                new Vector2(Mathf.Clamp(size.x * .31f, 396f, 500f) / size.x, 1f);
+            settings.anchorMax = run.anchorMax = motorPanel.anchorMax = panelEnd;
+            tooltip.Hide();
+            PositionCameraControls();
+            foreach (var (frame, _, width) in centeredCards)
+                frame.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, Mathf.Min(width, size.x - 24f));
+        }
+
+        if (characterSelect.gameObject.activeSelf)
+        {
+            FitCharacterPreview(technyongPreviewSize);
+            FitCharacterPreview(humanPreviewSize);
+        }
+
+        foreach (var (frame, content, _) in centeredCards)
+        {
+            if (!frame.gameObject.activeInHierarchy) continue;
+            float height = Mathf.Min(content.rect.height, size.y - 24f);
+            if (height > 0f && Mathf.Abs(frame.rect.height - height) > .01f)
+                frame.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+        }
+    }
+
+    bool CompactLayout => layoutSize.x < 960f;
+
+    static void FitCharacterPreview(LayoutElement previewSize)
+    {
+        float width = ((RectTransform)previewSize.transform).rect.width;
+        if (width < 10f) return;
+        var height = Mathf.Round(Mathf.Min(width * 608f / 512f, 332f));
+        previewSize.minHeight = previewSize.preferredHeight = height;
+    }
+
+    void PositionCameraControls()
+    {
+        if (layoutSize.x <= 0f) return;
+        var viewport = MapCamera.FullViewport;
+        if (activeSidePanel != null && !PanelCollapsed)
+        {
+            Vector2 panelEnd = activeSidePanel.anchorMax;
+            viewport = CompactLayout
+                ? new UnityEngine.Rect(0f, panelEnd.y, 1f, 1f - panelEnd.y)
+                : new UnityEngine.Rect(panelEnd.x, 0f, 1f - panelEnd.x, 1f);
+        }
+        if (CameraViewport != viewport)
+        {
+            CameraViewport = viewport;
+            app.SyncCameraViewport(viewport);
+        }
+
+        float availableWidth = viewport.width * layoutSize.x - 24f;
+        PlaceCameraControl(cameraToolbar, viewport.center.x, Mathf.Min(396f, availableWidth), 38f, 12f);
+        PlaceCameraControl(topHud, viewport.center.x, Mathf.Min(440f, availableWidth), 42f, 58f);
+        if (CompactLayout)
+            PlaceCameraControl((RectTransform)reopenPanel.transform, .5f, 114f, 38f,
+                topHud.gameObject.activeSelf ? 108f : 58f);
+        else
+            PlaceCameraControl((RectTransform)reopenPanel.transform, 0f, 114f, 38f, 12f, 71f);
+    }
+
+    static void PlaceCameraControl(RectTransform control, float center, float width, float height, float top, float x = 0f)
+    {
+        control.anchorMin = control.anchorMax = new Vector2(center, 1f);
+        control.pivot = new Vector2(.5f, 1f);
+        control.anchoredPosition = new Vector2(x, -top);
+        control.sizeDelta = new Vector2(width, height);
     }
 
     static RectTransform Rect(Transform parent, string name)
@@ -591,50 +646,43 @@ public sealed partial class SimulationView
         return rect;
     }
 
-    // 좌측 패널 상단 타이틀 행: 메인 제목 바로 오른쪽에 '접기' 버튼을 밀착 배치(수직 중앙정렬)
     RectTransform MakePanelTitleRow(RectTransform header, string title, out Text titleLabel, bool nameCollapse = false)
     {
         var row = Rect(header, "PanelTitleRow");
         var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hlg.spacing = 10;
+        hlg.spacing = 8;
         hlg.childControlWidth = hlg.childControlHeight = true;
         hlg.childForceExpandWidth = hlg.childForceExpandHeight = false;
-        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
         var rowLe = row.gameObject.AddComponent<LayoutElement>();
         rowLe.minHeight = rowLe.preferredHeight = 32f;
         rowLe.flexibleHeight = 0f;
 
-        titleLabel = UiKit.CreateCrispText(row, font, title, 19, 32f, ink, TextAnchor.MiddleLeft,
-            bold: true, fillParent: false, flexibleWidth: 0f, autoWidth: true);
+        const float actionWidth = 56f;
+        var spacer = Rect(row, "Title balance").gameObject.AddComponent<LayoutElement>();
+        spacer.minWidth = spacer.preferredWidth = actionWidth;
+        titleLabel = UiKit.CreateCrispText(row, font, title, 19, 32f, ink, TextAnchor.MiddleCenter,
+            bold: true, fillParent: false, flexibleWidth: 1f, autoWidth: false);
 
         var collapseBtn = MakeButton(row, "접기", () => SetPanelCollapsed(true), false, 26);
         if (nameCollapse) collapseBtn.gameObject.name = "CollapseButton";
         var colLe = collapseBtn.GetComponent<LayoutElement>();
-        colLe.minWidth = colLe.preferredWidth = 56f;
+        colLe.minWidth = colLe.preferredWidth = actionWidth;
         colLe.flexibleWidth = 0f;
         return row;
     }
 
-    static RectTransform AddHeaderRule(RectTransform panel, float topOffset)
+    static RectTransform PanelHeader(RectTransform panel, string name)
     {
-        var rule = Box(panel, "HeaderRule", UiKit.Divider);
-        rule.anchorMin = new Vector2(0f, 1f);
-        rule.anchorMax = new Vector2(1f, 1f);
-        rule.offsetMin = new Vector2(0f, -topOffset - 1f);
-        rule.offsetMax = new Vector2(-1f, -topOffset);
-        rule.GetComponent<Image>().raycastTarget = false;
-        return rule;
+        var header = Rect(panel, name);
+        Vertical(header, 8, 14);
+        return header;
     }
 
-    // 위쪽 스크롤 설정 영역과 뚜렷하게 분리되는 불투명 하단 푸터 박스 컨테이너
-    RectTransform MakeFooterDock(RectTransform sidePanel, string name, float height, int verticalPad = 12)
+    RectTransform MakeFooterDock(RectTransform sidePanel, string name)
     {
         var dock = Box(sidePanel, name, UiKit.FooterBg);
-        dock.anchorMin = new Vector2(0f, 0f);
-        dock.anchorMax = new Vector2(1f, 0f);
-        dock.offsetMin = new Vector2(0f, 0f);
-        dock.offsetMax = new Vector2(-1f, height);
-        dock.gameObject.AddComponent<RectMask2D>();
+        Vertical(dock, 8, 14);
 
         // 뚜렷한 상단 경계선(1.5px)
         var topLine = Box(dock, "FooterTopBorder", UiKit.FooterBorder);
@@ -645,29 +693,10 @@ public sealed partial class SimulationView
         topLine.GetComponent<Image>().raycastTarget = false;
         topLine.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
 
-        var layout = dock.gameObject.AddComponent<VerticalLayoutGroup>();
-        layout.padding = new RectOffset(14, 14, verticalPad, verticalPad);
-        layout.spacing = 8;
-        layout.childControlWidth = layout.childControlHeight = true;
-        layout.childForceExpandWidth = true;
-        layout.childForceExpandHeight = false;
-        layout.childAlignment = TextAnchor.LowerLeft;
         return dock;
     }
 
-    Text MakeSingleLineFooterStatus(RectTransform footerDock, float height = 24f)
-    {
-        var clip = Rect(footerDock, "FooterStatusClip");
-        clip.gameObject.AddComponent<RectMask2D>();
-        var le = clip.gameObject.AddComponent<LayoutElement>();
-        le.minHeight = le.preferredHeight = height;
-        le.flexibleHeight = 0f;
-        var label = UiKit.CreateCrispText(clip, font, "", 13, 0f, muted, TextAnchor.MiddleLeft,
-            bold: false, fillParent: true);
-        label.horizontalOverflow = HorizontalWrapMode.Wrap;
-        label.verticalOverflow = VerticalWrapMode.Truncate;
-        return label;
-    }
+    Text MakeFooterStatus(RectTransform dock) => Label(dock, "", 13, 0, muted, TextAnchor.MiddleCenter);
 
     // 사이드 설정 패널용 플랫 섹션 (과한 카드 중첩 대신 제목 + 1px 구분선으로 간결하게 구획)
     RectTransform SectionBlock(Transform parent, string title = null, bool first = false, string titleTooltip = null)
@@ -691,14 +720,12 @@ public sealed partial class SimulationView
     }
 
     // 캐릭터 선택창용 인터랙티브 3D 프리뷰 카드(전체 클릭 가능 + 호버 테두리 반짝임 + 클릭 선택 연출)
-    CharacterSelectCardFx BuildCharacterSelectCard(RectTransform parent, CharacterKind kind, string displayName, RenderTexture previewTexture)
+    CharacterSelectCardFx BuildCharacterSelectCard(RectTransform parent, CharacterKind kind, string displayName,
+        RenderTexture previewTexture, out LayoutElement previewSize)
     {
         var card = RoundedBox(parent, kind == CharacterKind.Technyong ? "TechnyongSelectCard" : "HumanSelectCard", UiKit.CardBg);
         var cardImg = card.GetComponent<Image>();
         cardImg.raycastTarget = true;
-        var cardLe = card.gameObject.AddComponent<LayoutElement>();
-        cardLe.minHeight = cardLe.preferredHeight = 408f;
-        cardLe.flexibleHeight = 0f;
 
         var layout = card.gameObject.AddComponent<VerticalLayoutGroup>();
         layout.padding = new RectOffset(14, 14, 14, 16);
@@ -712,9 +739,9 @@ public sealed partial class SimulationView
         var stageFrame = RoundedBox(card, "PreviewFrame", new Color(.102f, .112f, .130f, 1f));
         stageFrame.GetComponent<Image>().raycastTarget = false;
         stageFrame.gameObject.AddComponent<RectMask2D>();
-        var frameLe = stageFrame.gameObject.AddComponent<LayoutElement>();
-        frameLe.minHeight = frameLe.preferredHeight = 332f;
-        frameLe.flexibleHeight = 0f;
+        previewSize = stageFrame.gameObject.AddComponent<LayoutElement>();
+        previewSize.minHeight = previewSize.preferredHeight = 332f;
+        previewSize.flexibleHeight = 0f;
 
         var rawGo = new GameObject("PreviewRawImage", typeof(RectTransform), typeof(RawImage));
         var rawRt = (RectTransform)rawGo.transform;
@@ -724,6 +751,9 @@ public sealed partial class SimulationView
         raw.texture = previewTexture;
         raw.color = Color.white;
         raw.raycastTarget = false;
+        var previewAspect = rawGo.AddComponent<AspectRatioFitter>();
+        previewAspect.aspectRatio = (float)previewTexture.width / previewTexture.height;
+        previewAspect.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
 
         var label = Label(card, displayName, 19, 32, ink, TextAnchor.MiddleCenter, bold: true);
 
@@ -829,17 +859,6 @@ public sealed partial class SimulationView
         rect.offsetMin = rect.offsetMax = Vector2.zero;
     }
 
-    static RectTransform Region(RectTransform parent, string name, float bottom, float top,
-        float left, float bottomOffset, float right, float topOffset)
-    {
-        var rect = Rect(parent, name);
-        rect.anchorMin = new Vector2(0, bottom);
-        rect.anchorMax = new Vector2(1, top);
-        rect.offsetMin = new Vector2(left, bottomOffset);
-        rect.offsetMax = new Vector2(right, topOffset);
-        return rect;
-    }
-
     static void Vertical(RectTransform rect, int spacing, int padding = 0, bool centered = false)
     {
         var layout = rect.gameObject.AddComponent<VerticalLayoutGroup>();
@@ -870,29 +889,78 @@ public sealed partial class SimulationView
         return rect;
     }
 
-    static RectTransform Scroll(RectTransform parent, string name, float bottom, float top)
+    RectTransform CenteredCard(RectTransform parent, string name, float width, int spacing, int padding,
+        out Image border)
     {
-        var scroll = Region(parent, name, 0f, 1f, 14, bottom, -14, -top);
+        var frame = RoundedBox(parent, name, UiKit.PanelBg);
+        border = UiKit.AddBorder(frame, UiKit.CardBorder);
+        frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(.5f, .5f);
+        frame.anchoredPosition = Vector2.zero;
+        frame.sizeDelta = new Vector2(width, 1f);
+        var content = ScrollContent(frame);
+        Vertical(content, spacing, padding, centered: true);
+        centeredCards.Add((frame, content, width));
+        return content;
+    }
+
+    static RectTransform PanelScroll(RectTransform parent, string name)
+    {
+        var region = Rect(parent, name);
+        var layout = region.gameObject.AddComponent<LayoutElement>();
+        layout.minHeight = 0f;
+        layout.preferredHeight = 0f;
+        layout.flexibleHeight = 1f;
+        var content = ScrollContent(region, 10f);
+        Vertical(content, 8);
+        content.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(4, 4, 12, 14);
+        return content;
+    }
+
+    static RectTransform ScrollContent(RectTransform scroll, float inset = 0f)
+    {
         var scrollRect = scroll.gameObject.AddComponent<ScrollRect>();
         var viewport = Rect(scroll, "Viewport");
         Fill(viewport);
+        viewport.offsetMin = new Vector2(inset, 0f);
+        viewport.offsetMax = new Vector2(-inset, 0f);
         viewport.gameObject.AddComponent<Image>().color = new Color(1f, 1f, 1f, 0f);
         viewport.gameObject.AddComponent<RectMask2D>();
-        var content = Group(viewport, "Content");
+        var content = Rect(viewport, "Content");
         content.anchorMin = new Vector2(0, 1);
         content.anchorMax = Vector2.one;
         content.pivot = new Vector2(.5f, 1f);
         content.offsetMin = content.offsetMax = Vector2.zero;
-        var vlg = content.GetComponent<VerticalLayoutGroup>();
-        vlg.spacing = 6;
-        vlg.padding = new RectOffset(0, 4, 4, 12);
         content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
         scrollRect.viewport = viewport;
         scrollRect.content = content;
         scrollRect.horizontal = false;
         scrollRect.movementType = ScrollRect.MovementType.Clamped;
         scrollRect.scrollSensitivity = 36f;
+
+        var track = RoundedBox(scroll, "Scrollbar", UiKit.CardInset, pill: true);
+        track.anchorMin = new Vector2(1f, 0f);
+        track.anchorMax = Vector2.one;
+        track.offsetMin = new Vector2(-9f, 6f);
+        track.offsetMax = new Vector2(-3f, -6f);
+        var handle = RoundedBox(track, "Handle", UiKit.Muted, pill: true);
+        Fill(handle);
+        var scrollbar = track.gameObject.AddComponent<Scrollbar>();
+        scrollbar.targetGraphic = handle.GetComponent<Image>();
+        scrollbar.handleRect = handle;
+        scrollbar.direction = Scrollbar.Direction.BottomToTop;
+        scrollRect.verticalScrollbar = scrollbar;
+        scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
         return content;
+    }
+
+    void OpenCard(RectTransform overlay)
+    {
+        overlay.gameObject.SetActive(true);
+        var scroll = overlay.GetComponentInChildren<ScrollRect>();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(scroll.content);
+        scroll.StopMovement();
+        scroll.content.anchoredPosition = Vector2.zero;
+        UpdateLayout();
     }
 
     Text Label(Transform parent, string value, int size, float height, Color? color = null,

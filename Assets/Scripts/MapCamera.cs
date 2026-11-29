@@ -4,7 +4,6 @@ using UnityEngine.Rendering.Universal;
 
 public sealed class MapCamera
 {
-    public const float PanelWidth = .305f;
     public const float MinZoom = .08f;
     public const float MaxZoom = 2.3f;
     const float DragThresholdPixels = 6f;
@@ -14,14 +13,14 @@ public sealed class MapCamera
     Vector3 defaultCenter, center;
     float mapWidth = 8f, mapDepth = 8f;
     float radius, zoom = 1f, yaw = -30f, pitch = 37f;
-    bool topDown, fullScreen, rotating, leftDown, panning, hasClick;
+    bool topDown, rotating, leftDown, panning, hasClick;
     Vector2 leftDownPos, clickScreenPos;
 
     public Vector3 Center => center;
     public float Yaw => yaw;
     public float Pitch => pitch;
     public float Zoom => zoom;
-    public bool FullScreen => fullScreen;
+    public static Rect FullViewport => new Rect(0f, 0f, 1f, 1f);
 
     public MapCamera(Camera camera)
     {
@@ -29,17 +28,15 @@ public sealed class MapCamera
         renderSettings = camera.GetUniversalAdditionalCameraData();
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(.055f, .08f, .12f);
-        camera.rect = new Rect(PanelWidth, 0f, 1f - PanelWidth, 1f);
         camera.fieldOfView = 42f;
         camera.nearClipPlane = .03f;
         camera.farClipPlane = 240f;
         camera.depth = 5;
     }
 
-    public void SetFullScreen(bool full)
+    public void SetViewport(Rect viewport)
     {
-        fullScreen = full;
-        camera.rect = full ? new Rect(0f, 0f, 1f, 1f) : new Rect(PanelWidth, 0f, 1f - PanelWidth, 1f);
+        camera.rect = viewport;
         Reposition();
     }
 

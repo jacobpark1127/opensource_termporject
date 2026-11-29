@@ -126,7 +126,7 @@ public sealed class MotorSimulation : MonoBehaviour
         view.MotorStatus($"캐릭터를 {(kind == CharacterKind.Human ? "사람" : "테크뇽")}(으)로 전환하고 전용 최적값을 적용했습니다.", "");
     }
 
-    public void SetFullScreen(bool full) => stage?.Camera?.SetFullScreen(full);
+    public void SetViewport(Rect viewport) => stage?.Camera?.SetViewport(viewport);
 
     public void Close()
     {
@@ -163,7 +163,7 @@ public sealed class MotorSimulation : MonoBehaviour
         stage = new MotorStage(CurrentChar, technyongPrefab, shader,
             task == MotorTask.Walk ? WalkSize : JumpWidth,
             task == MotorTask.Walk ? WalkSize : JumpDepth,
-            view != null && view.PanelCollapsed, headless: false);
+            view.CameraViewport);
         stage.Mark(start, false);
         stage.Mark(target, true);
         if (task == MotorTask.Jump) stage.Hurdle(new Vector2(JumpGoalPoint.x, JumpDemoZ), 1.8f);
@@ -175,7 +175,7 @@ public sealed class MotorSimulation : MonoBehaviour
         bgStage = new MotorStage(CurrentChar, technyongPrefab, shader,
             task == MotorTask.Walk ? WalkSize : JumpWidth,
             task == MotorTask.Walk ? WalkSize : JumpDepth,
-            true, headless: true);
+            MapCamera.FullViewport, headless: true);
         if (task == MotorTask.Jump) bgStage.Hurdle(new Vector2(JumpGoalPoint.x, JumpDemoZ), 1.8f);
     }
 
@@ -183,7 +183,7 @@ public sealed class MotorSimulation : MonoBehaviour
     {
         stage?.Dispose();
         stage = new MotorStage(CurrentChar, technyongPrefab, shader, map.Width, map.Depth,
-            view != null && view.PanelCollapsed);
+            view.CameraViewport);
         stage.AddMapObstacles(map);
         stage.Mark(map.Start, false);
         stage.Mark(map.Goal, true);
@@ -554,7 +554,7 @@ public sealed class MotorSimulation : MonoBehaviour
 
         Close();
         visible = externalNavigation = true;
-        stage = new MotorStage(CurrentChar, technyongPrefab, shader, map.Width, map.Depth, view != null && view.PanelCollapsed);
+        stage = new MotorStage(CurrentChar, technyongPrefab, shader, map.Width, map.Depth, view.CameraViewport);
         stage.AddMapObstacles(map);
         stage.Mark(map.Start, false);
         stage.Mark(map.Goal, true);

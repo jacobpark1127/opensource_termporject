@@ -95,6 +95,8 @@ public sealed partial class SimulationApp : MonoBehaviour
         UpdateMapEditor(changed, message);
     }
 
+    void LateUpdate() => view?.UpdateLayout();
+
     bool cameraEnabled;
 
     public void OpenSettings()

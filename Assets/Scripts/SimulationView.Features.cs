@@ -129,7 +129,7 @@ public sealed partial class SimulationView
     static readonly CultureInfo Format = CultureInfo.InvariantCulture;
     public static readonly string[] RecommendedCourseAiNames = { "추천 Q-learning", "추천 DQN", "추천 REINFORCE" };
 
-    RectTransform menu, motorPanel, motorTopHeader, motorHeaderRule, motorFormContainer, motorScrollContent, motorFooter,
+    RectTransform menu, motorPanel, motorScrollContent,
         motorPractice, motorCourse, motorCourseEditor,
         motorManual, motorJumpSettings, motorWalkGoal, modal, courseResultModal, trainingResultModal, navigationResultModal;
     RectTransform courseClassicalGroup, courseRecAiGroup;
@@ -184,10 +184,7 @@ public sealed partial class SimulationView
         // ===== 기능 선택 허브 =====
         menu = Box(root, "Feature selection", UiKit.Backdrop);
         Fill(menu);
-        var card = RoundedBox(menu, "Feature card", UiKit.PanelBg);
-        UiKit.AddBorder(card, UiKit.CardBorder);
-        Center(card, new Vector2(480, 0), autoHeight: true);
-        Vertical(card, 12, 32, centered: true);
+        var card = CenteredCard(menu, "Feature card", 480, 12, 28, out _);
         Label(card, "어떤 기능을 실행할까요?", 24, 34, ink, TextAnchor.MiddleCenter, bold: true);
 
         var badgeBar = RoundedBox(card, "CharBadgeBar", UiKit.CardInset);
@@ -196,7 +193,7 @@ public sealed partial class SimulationView
         bLe.minHeight = bLe.preferredHeight = 44f;
         bLe.flexibleHeight = 0f;
         var bLayout = badgeBar.gameObject.AddComponent<HorizontalLayoutGroup>();
-        bLayout.padding = new RectOffset(14, 8, 6, 6);
+        bLayout.padding = new RectOffset(8, 8, 6, 6);
         bLayout.spacing = 10;
         bLayout.childControlWidth = bLayout.childControlHeight = true;
         bLayout.childForceExpandWidth = false;
@@ -220,24 +217,22 @@ public sealed partial class SimulationView
 
         // ===== 물리 시뮬레이션 패널 (걷기 학습 / 점프 학습 / 최종 장애물 달리기) =====
         motorPanel = Side(root, "Physics lab");
-        motorTopHeader = Region(motorPanel, "Physics header", 1f, 1f, 14f, -228f, -14f, -12f);
-        Vertical(motorTopHeader, 7);
-        MakePanelTitleRow(motorTopHeader, "", out motorTitle, nameCollapse: true);
-        motorReturnButtons = NavigationButtons(motorTopHeader, app).GetComponentsInChildren<Button>();
-        courseTabs = Choices(motorTopHeader, new[] { "주행 설정", "코스 맵 편집" }, index => SelectCourseTab(index == 1), segmented: true);
-        var line = Row(motorTopHeader, 6);
+        var header = PanelHeader(motorPanel, "Physics header");
+        MakePanelTitleRow(header, "", out motorTitle, nameCollapse: true);
+        motorReturnButtons = NavigationButtons(header, app).GetComponentsInChildren<Button>();
+        courseTabs = Choices(header, new[] { "주행 설정", "코스 맵 편집" }, index => SelectCourseTab(index == 1), segmented: true);
+        var line = Row(header, 6);
         motorPause = MakeButton(line, "일시정지", motor.TogglePause, false, 30);
         motorStop = MakeButton(line, "중지", motor.Stop, false, 30);
-        motorSpeedText = Label(motorTopHeader, "", 12, 20, muted);
-        motorSpeed = MakeSlider(motorTopHeader, .25f, 8f, 4f);
+        motorSpeedText = Label(header, "", 12, 20, muted, TextAnchor.MiddleCenter);
+        motorSpeed = MakeSlider(header, .25f, 8f, 4f);
         motorSpeed.onValueChanged.AddListener(_ => UpdateMotorSpeed());
         UpdateMotorSpeed();
-        motorHeaderRule = AddHeaderRule(motorPanel, 230f);
+        UiKit.AddDivider(motorPanel);
 
-        var content = Scroll(motorPanel, "Physics form", 104f, 232f);
+        var content = PanelScroll(motorPanel, "Physics form");
         motorScrollContent = content;
-        motorFormContainer = (RectTransform)content.parent.parent;
-        motorScrollRect = motorFormContainer.GetComponent<ScrollRect>();
+        motorScrollRect = content.GetComponentInParent<ScrollRect>();
 
         // ---- 걷기 / 점프 전용 연습 설정 (코스 UI와 완전 분리) ----
         motorPractice = Group(content, "Practice settings");
@@ -398,17 +393,14 @@ public sealed partial class SimulationView
         Label(ceToolBlock, "주황색 낮은 허들이 점프 대상입니다. 우클릭 드래그로 회전, 좌클릭 드래그로 화면을 이동합니다.", 12, 0, muted);
         motorCourseEditor.gameObject.SetActive(false);
 
-        // ---- 하단 푸터 (스크롤 영역과 명확히 분리된 불투명 도크 컨테이너 + 상단 경계선 + RectMask2D) ----
-        const float FooterHeight = 104f;
-        motorFooter = MakeFooterDock(motorPanel, "Physics footer", FooterHeight);
-        motorStatus = MakeSingleLineFooterStatus(motorFooter);
+        var motorFooter = MakeFooterDock(motorPanel, "Physics footer");
+        motorStatus = MakeFooterStatus(motorFooter);
 
         var actions = Row(motorFooter, 8);
         motorStart = MakeButton(actions, "학습 시작", motor.StartTraining, true, 44);
         motorDemo = MakeButton(actions, "시연 실행", motor.Demonstrate, false, 44);
         motorCourseStart = MakeButton(actions, "최종 달리기 실행", motor.StartCourse, true, 44);
 
-        motorFormContainer.offsetMin = new Vector2(14f, FooterHeight);
         motorPanel.gameObject.SetActive(false);
     }
 
@@ -455,10 +447,7 @@ public sealed partial class SimulationView
     {
         modal = Box(root, "Confirmation overlay", new Color(.03f, .035f, .045f, .76f));
         Fill(modal);
-        var card = RoundedBox(modal, "Confirmation", UiKit.PanelBg);
-        UiKit.AddBorder(card, UiKit.CardBorder);
-        Center(card, new Vector2(480, 0), autoHeight: true);
-        Vertical(card, 16, 28, centered: true);
+        var card = CenteredCard(modal, "Confirmation", 480, 12, 28, out _);
         modalMessage = Label(card, "", 15, 0, ink, TextAnchor.MiddleCenter, lineSpacing: 1.35f);
         UiKit.AddDivider(card);
         var buttons = Row(card, 10);
@@ -481,10 +470,7 @@ public sealed partial class SimulationView
     {
         courseResultModal = Box(root, "Course result overlay", new Color(.03f, .035f, .045f, .78f));
         Fill(courseResultModal);
-        courseResCard = RoundedBox(courseResultModal, "Course result card", UiKit.PanelBg);
-        courseResBorder = UiKit.AddBorder(courseResCard, UiKit.CardBorder);
-        Center(courseResCard, new Vector2(520, 0), autoHeight: true);
-        Vertical(courseResCard, 12, 28, centered: true);
+        courseResCard = CenteredCard(courseResultModal, "Course result card", 520, 12, 28, out courseResBorder);
 
         // 차분한 상단 상태 지시선(3px)
         var barRect = Box(courseResCard, "StatusRule", UiKit.Success);
@@ -561,8 +547,7 @@ public sealed partial class SimulationView
         UiKit.StyleButton(courseResRetryBtn, true, customBase: summary.Success ? UiKit.Success : UiKit.Accent);
 
         courseResultModal.transform.SetAsLastSibling();
-        courseResultModal.gameObject.SetActive(true);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(courseResCard);
+        OpenCard(courseResultModal);
     }
 
     public void HideCourseResultModal()
@@ -574,10 +559,7 @@ public sealed partial class SimulationView
     {
         trainingResultModal = Box(root, "Training result overlay", new Color(.03f, .035f, .045f, .78f));
         Fill(trainingResultModal);
-        trainResCard = RoundedBox(trainingResultModal, "Training result card", UiKit.PanelBg);
-        trainResBorder = UiKit.AddBorder(trainResCard, UiKit.CardBorder);
-        Center(trainResCard, new Vector2(540, 0), autoHeight: true);
-        Vertical(trainResCard, 12, 28, centered: true);
+        trainResCard = CenteredCard(trainingResultModal, "Training result card", 540, 12, 28, out trainResBorder);
 
         var barRect = Box(trainResCard, "TrainStatusRule", UiKit.Success);
         var barLe = barRect.gameObject.AddComponent<LayoutElement>();
@@ -708,8 +690,7 @@ public sealed partial class SimulationView
         UiKit.StyleButton(trainResNextBtn, true);
 
         trainingResultModal.transform.SetAsLastSibling();
-        trainingResultModal.gameObject.SetActive(true);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(trainResCard);
+        OpenCard(trainingResultModal);
     }
 
     public void HideTrainingResultModal()
@@ -721,10 +702,7 @@ public sealed partial class SimulationView
     {
         navigationResultModal = Box(root, "Navigation result overlay", new Color(.03f, .035f, .045f, .78f));
         Fill(navigationResultModal);
-        navResCard = RoundedBox(navigationResultModal, "Navigation result card", UiKit.PanelBg);
-        navResBorder = UiKit.AddBorder(navResCard, UiKit.CardBorder);
-        Center(navResCard, new Vector2(540, 0), autoHeight: true);
-        Vertical(navResCard, 12, 28, centered: true);
+        navResCard = CenteredCard(navigationResultModal, "Navigation result card", 540, 12, 28, out navResBorder);
 
         var barRect = Box(navResCard, "NavStatusRule", UiKit.Success);
         var barLe = barRect.gameObject.AddComponent<LayoutElement>();
@@ -881,8 +859,7 @@ public sealed partial class SimulationView
         navResReplayBtn.interactable = true;
         UiKit.StyleButton(navResNextBtn, true);
         navigationResultModal.transform.SetAsLastSibling();
-        navigationResultModal.gameObject.SetActive(true);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(navResCard);
+        OpenCard(navigationResultModal);
     }
 
     public void HideNavigationResultModal()
@@ -898,9 +875,8 @@ public sealed partial class SimulationView
         if (charSelectBackdrop != null) charSelectBackdrop.color = new Color(.03f, .035f, .045f, .82f);
         if (charSelectBackBtn != null) Caption(charSelectBackBtn, "닫기");
         characterSelect.transform.SetAsLastSibling();
-        characterSelect.gameObject.SetActive(true);
         previewStudio?.SetActive(true);
-        LayoutRebuilder.ForceRebuildLayoutImmediate((RectTransform)characterSelect.GetChild(0));
+        OpenCard(characterSelect);
     }
 
     public void CloseCharacterSelectOverlay()
@@ -927,22 +903,7 @@ public sealed partial class SimulationView
         modalCancelText.text = cancel;
         modalAccept = action;
         modal.transform.SetAsLastSibling();
-        modal.gameObject.SetActive(true);
-        LayoutRebuilder.ForceRebuildLayoutImmediate((RectTransform)modal.GetChild(0));
-    }
-
-    static void Center(RectTransform item, Vector2 size, bool autoHeight = false)
-    {
-        item.anchorMin = item.anchorMax = new Vector2(.5f, .5f);
-        item.pivot = new Vector2(.5f, .5f);
-        item.sizeDelta = size;
-        item.anchoredPosition = Vector2.zero;
-        if (autoHeight)
-        {
-            var fitter = item.GetComponent<ContentSizeFitter>() ?? item.gameObject.AddComponent<ContentSizeFitter>();
-            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        }
+        OpenCard(modal);
     }
 
     static void Caption(Button control, string title) => control.GetComponentInChildren<Text>().text = title;
@@ -989,7 +950,7 @@ public sealed partial class SimulationView
         RectTransform target = hubIndex == 0 ? home : hubIndex == 1 ? characterSelect : menu;
         SelectScreen(target, false);
         RefreshCharacterBadge(app.CurrentCharacter);
-        LayoutRebuilder.ForceRebuildLayoutImmediate((RectTransform)target.GetChild(0));
+        OpenCard(target);
     }
 
     public void ShowMotor(MotorTask kind, bool course)
@@ -1005,13 +966,6 @@ public sealed partial class SimulationView
         motorJumpSettings.gameObject.SetActive(!course && kind == MotorTask.Jump);
         motorCourse.gameObject.SetActive(false);
         motorCourseEditor.gameObject.SetActive(false);
-
-        float headerBottom = course ? 232f : 188f;
-        motorTopHeader.offsetMin = new Vector2(14f, -headerBottom);
-        motorHeaderRule.offsetMin = new Vector2(0f, -headerBottom - 2f);
-        motorHeaderRule.offsetMax = new Vector2(-1f, -headerBottom - 1f);
-        motorFormContainer.offsetMax = new Vector2(-14f, -headerBottom - 3f);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(motorTopHeader);
 
         if (course) SelectCourseTab(false);
         else EditingCourseMap = false;
@@ -1062,7 +1016,6 @@ public sealed partial class SimulationView
 
     public void MotorStatus(string status, string metrics = "")
     {
-        // 하단 푸터에는 1줄 상태 안내만 표시해 설정 스크롤 영역과 절대 겹치지 않게 유지한다.
         motorStatus.text = string.IsNullOrEmpty(status) ? "" : status.Replace('\n', ' ');
     }
 
