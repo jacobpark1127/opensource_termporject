@@ -1,0 +1,764 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public sealed partial class SimulationApp : MonoBehaviour
+{
+    [SerializeField] GameObject characterPrefab;
+    [SerializeField] Shader boardShader;
+
+    sealed class Route
+    {
+        public readonly List<Vector2> Points = new List<Vector2>();
+        public int Attempts;
+        public float Distance;
+        public bool Reached;
+    }
+
+    sealed class RunRecord
+    {
+        public string Name;
+        public Route Route;
+        public double? TrainingSeconds, SearchMilliseconds;
+        public double MovementSeconds;
+        public int? Expanded;
+        public MotorSimulation.NavigationMotion? Motion;
+    }
+
+    [Serializable]
+    sealed class ModelFile
+    {
+        public int version, input, hidden, output;
+        public bool cardinalOnly, legacyAngles;
+        public float[] parameters;
+    }
+
+    const int HistoryPageSize = 25;
+    const float TrainingBudgetSeconds = .008f;
+    static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
+    readonly List<float> rewards = new List<float>();
+    readonly Queue<bool> recent = new Queue<bool>();
+    readonly Dictionary<string, List<RunRecord>> records = new Dictionary<string, List<RunRecord>>();
+    readonly MapEditor mapEditor = new MapEditor();
+    ContinuousMap Map => mapEditor.Map;
+    SimulationView view;
+    SimulationWorld world;
+    LearningPolicy policy;
+    LearningSettings learningSettings;
+    Coroutine running;
+    Route before, lastRoute;
+    bool editing, ready, isTraining, paused;
+    int recentGoals, historyStart, currentEpisode;
+    float currentReward;
+    string trainingStatus;
+    double? trainingSeconds;
+    Stopwatch trainingClock;
+
+    string Name => view.UsesLearning ? SimulationView.LearningNames[(int)view.Learning] : SimulationView.SearchNames[(int)view.Search];
+    string ModelPath => Path.Combine(Application.persistentDataPath, "dqn-model.json");
+
+    void Start()
+    {
+        Application.targetFrameRate = 60;
+        // uGUI 레이아웃을 먼저 준비해 시작 화면이 월드 생성 순서에 의존하지 않게 한다.
+        motor = gameObject.AddComponent<MotorSimulation>();
+        view = new SimulationView(this, motor);
+        motor.Initialize(this, view, characterPrefab, boardShader);
+        world = new GameObject("Pathfinding board").AddComponent<SimulationWorld>();
+        world.transform.SetParent(transform, false);
+        world.Build(characterPrefab, boardShader);
+        RepaintMap(true);
+        world.gameObject.SetActive(false);
+    }
+
+    void Update()
+    {
+        var mouse = Mouse.current;
+        if (mouse == null || world == null || motor.Active || view.ModalOpen || !world.gameObject.activeSelf) return;
+        var screen = mouse.position.ReadValue();
+        bool overToolbar = view.IsOverCameraControls(screen);
+        world.CameraControl.Update(mouse, !overToolbar && cameraEnabled);
+        if (!editing || !view.EditingMap || overToolbar || !mouse.leftButton.wasPressedThisFrame ||
+            !world.CameraControl.TryRay(screen, out var ray) || !world.TryFloor(ray, out var point)) return;
+
+        bool changed = mapEditor.Click(point, world.PickObstacle(ray), out string message);
+        UpdateMapEditor(changed, message);
+    }
+
+    bool cameraEnabled;
+
+    public void OpenSettings()
+    {
+        editing = cameraEnabled = true;
+        view.SettingsStatus("오른쪽 뷰에서 우클릭 드래그로 회전, 휠로 확대·축소합니다.");
+    }
+
+
+    public void SelectTool(MapTool tool)
+    {
+        mapEditor.Tool = tool;
+        string message;
+        switch (tool)
+        {
+            case MapTool.Place: message = "장애물 종류를 고른 뒤 놓을 바닥 위치를 클릭하세요."; break;
+            case MapTool.Move: message = "선택한 장애물을 옮길 바닥 위치를 클릭하세요."; break;
+            case MapTool.Start: message = "출발 위치를 바닥에서 클릭하세요."; break;
+            case MapTool.Goal: message = "목적 위치를 바닥에서 클릭하세요."; break;
+            default: message = "장애물의 몸체를 클릭해 선택하세요."; break;
+        }
+        UpdateMapEditor(false, message);
+    }
+
+    public void SelectKind(ObstacleKind kind)
+    {
+        mapEditor.Kind = kind;
+        SelectTool(MapTool.Place);
+    }
+
+    public void ApplyMapSize()
+    {
+        if (!ReadMapDimensions(out int width, out int depth)) return;
+        ReplaceMap(new ContinuousMap(width, depth), "새 크기의 빈 맵을 만들었습니다.");
+    }
+
+    public void LoadExample(bool sealedMap) =>
+        ReplaceMap(ContinuousMap.Example(sealedMap), sealedMap ? "장벽으로 분리된 예시 맵을 열었습니다." : "갈림길과 막다른 길이 있는 미로를 열었습니다.");
+
+    void ReplaceMap(ContinuousMap map, string status)
+    {
+        mapEditor.Load(map);
+        ClearPolicy();
+        view.SetDimensions(map.Width, map.Depth);
+        view.MapTools(mapEditor.Tool, mapEditor.Kind, null);
+        RepaintMap(true);
+        view.SettingsStatus(status + " 이전 편집은 교체되었습니다.");
+    }
+
+    public void RotateObstacle(float angle) =>
+        UpdateMapEditor(mapEditor.Rotate(angle, out string error), error);
+
+    public void DeleteObstacle() =>
+        UpdateMapEditor(mapEditor.Delete(out string error), error);
+
+    public void ResizeObstacle()
+    {
+        if (TryNumber("scale", "장애물 배율", .5f, 2f, out float scale))
+            UpdateMapEditor(mapEditor.ResizeObstacle(scale, out string error), error);
+    }
+
+    void UpdateMapEditor(bool changed, string message)
+    {
+        int selected = mapEditor.Selected;
+        view.MapTools(mapEditor.Tool, mapEditor.Kind, selected < 0 ? (float?)null : Map.Obstacles[selected].Scale);
+        if (changed)
+        {
+            ClearPolicy();
+            RepaintMap(false);
+            message = "맵이 바뀌었습니다. 새 맵에서 경로 탐색이나 학습을 다시 시작하세요.";
+        }
+        else world.Highlight(Map, selected);
+        view.SettingsStatus(message);
+    }
+
+    void RepaintMap(bool frame = false)
+    {
+        world.DrawMap(Map, mapEditor.Selected, frame);
+        world.Place(Map.Start);
+        world.DrawPaths(null, null);
+    }
+
+    bool ReadMapDimensions(out int width, out int depth)
+    {
+        depth = 0;
+        return TryInteger("width", "맵 가로", ContinuousMap.MaxSize, out width, ContinuousMap.MinSize) &&
+            TryInteger("depth", "맵 세로", ContinuousMap.MaxSize, out depth, ContinuousMap.MinSize);
+    }
+
+    bool AppliedDimensions()
+    {
+        if (!ReadMapDimensions(out int width, out int depth)) return false;
+        if (width == Map.Width && depth == Map.Depth) return true;
+        view.SettingsStatus("맵 편집 탭에서 크기 적용을 눌러 입력한 크기의 바닥을 만드세요.");
+        return false;
+    }
+
+    public void StartSimulation()
+    {
+        if (!AppliedDimensions() || !TryNumber("speed", "이동 속도", .25f, 10f, out float speed)) return;
+        LearningSettings next = null;
+        if (view.UsesLearning)
+        {
+            if (!TrySettings(out next)) return;
+        }
+
+        editing = false;
+        ClearPolicy();
+        world.Highlight(Map, -1);
+        view.ShowRun(speed);
+        UpdateComparison();
+        if (view.UsesLearning)
+        {
+            learningSettings = next;
+            policy = LearningPolicy.Create(view.Learning, next, Map);
+            before = Evaluate();
+            world.DrawPaths(before.Points, null);
+            view.InitialValues(ParameterText("초기 가중치와 편향", policy.Network?.Parameters));
+            isTraining = true;
+            view.TrainingControls(true, false);
+            UpdateTrainingView("학습 중");
+            UpdateControls(true);
+            running = StartCoroutine(Train());
+        }
+        else
+        {
+            RunSearch();
+        }
+    }
+
+    bool TryNumber(string key, string label, float minimum, float maximum, out float value)
+    {
+        if (float.TryParse(view.Value(key), NumberStyles.Float, Culture, out value) &&
+            !float.IsNaN(value) && value >= minimum && value <= maximum) return true;
+        view.SettingsStatus($"{label}에 {minimum}~{maximum} 사이의 숫자를 입력하세요. 소수점은 . 입니다.");
+        return false;
+    }
+
+    bool TryInteger(string key, string label, int maximum, out int value, int minimum = 1)
+    {
+        if (int.TryParse(view.Value(key), NumberStyles.Integer, Culture, out value) &&
+            value >= minimum && value <= maximum) return true;
+        view.SettingsStatus($"{label}에 {minimum}~{maximum} 사이의 정수를 입력하세요.");
+        return false;
+    }
+
+    bool TrySettings(out LearningSettings settings)
+    {
+        settings = new LearningSettings { EpsilonDecay = 1f };
+        if (!TryNumber("goal", "목적지 도착 보상", -1000f, 1000f, out settings.GoalReward) ||
+            !TryNumber("collision", "충돌 감점", -1000f, 0f, out settings.CollisionPenalty) ||
+            !TryNumber("move", "이동 보상 또는 감점", -1000f, 1000f, out settings.MoveReward) ||
+            !TryInteger("episodes", "학습 에피소드 수", 100000, out settings.Episodes) ||
+            !TryInteger("steps", "최대 이동 횟수", 500, out settings.MaxSteps) ||
+            !TryNumber("rate", "학습률", .000001f, view.Learning == LearningMethod.QLearning ? 1f : .1f,
+                out settings.LearningRate)) return false;
+
+        if (view.Learning != LearningMethod.Reinforce &&
+            (!TryNumber("epsilon", "초기 탐험률", 0f, 1f, out settings.Epsilon) ||
+             !TryNumber("minimum", "최소 탐험률", 0f, settings.Epsilon, out settings.MinEpsilon) ||
+             !TryNumber("decay", "탐험률 감소율", .000001f, 1f, out settings.EpsilonDecay))) return false;
+
+        if (view.Learning == LearningMethod.QLearning || !view.Manual) return true;
+        string[] parts = view.Parameters.text.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != QNetwork.ParameterCount)
+        {
+            view.SettingsStatus($"초기값은 {QNetwork.ParameterCount}개여야 합니다. 현재 {parts.Length}개입니다.");
+            return false;
+        }
+
+        settings.InitialParameters = new float[parts.Length];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (float.TryParse(parts[i], NumberStyles.Float, Culture, out float value) &&
+                !float.IsNaN(value) && value >= -10f && value <= 10f)
+            {
+                settings.InitialParameters[i] = value;
+                continue;
+            }
+            view.SettingsStatus($"초기값 {i + 1}번째에 -10~10 사이의 숫자를 입력하세요.");
+            return false;
+        }
+        return true;
+    }
+
+
+    public void TogglePause()
+    {
+        if (!isTraining) return;
+        paused = !paused;
+        if (paused) trainingClock?.Stop();
+        else trainingClock?.Start();
+        view.TrainingControls(true, paused);
+        view.RunStatus(paused ? "학습 일시정지" : trainingStatus);
+    }
+
+    IEnumerator Train()
+    {
+        yield return null;
+        trainingClock = new Stopwatch();
+        if (!paused) trainingClock.Start();
+        float sliceStarted = Time.realtimeSinceStartup;
+        float shownAt = 0f;
+        for (int episode = 1; episode <= learningSettings.Episodes; episode++)
+        {
+            while (paused) yield return null;
+            currentEpisode = episode;
+            currentReward = 0f;
+            var position = Map.Start;
+            var observations = Observe(position);
+            var trace = new List<Vector2> { position };
+            bool visible = view.FullPlayback || episode <= 2 || episode % 25 == 0 || episode == learningSettings.Episodes;
+            bool reached = false;
+            world.Place(position);
+            world.DrawPaths(before.Points, null);
+            if (visible)
+            {
+                ShowHistory();
+                SetTrainingStatus("출발  ·  새 에피소드를 시작합니다.");
+                yield return Hold(.12f);
+            }
+            else SetTrainingStatus("빠른 학습  ·  이 에피소드의 움직임은 생략합니다.", false);
+
+            for (int attempt = 1; attempt <= learningSettings.MaxSteps; attempt++)
+            {
+                while (paused) yield return null;
+                var action = policy.Choose(observations, true);
+                bool moved = Map.Step(position, action.Angle, out var next, out reached);
+                float reward = moved ? learningSettings.MoveReward * Vector2.Distance(position, next)
+                    : learningSettings.MoveReward + learningSettings.CollisionPenalty;
+                if (reached) reward += learningSettings.GoalReward;
+                currentReward += reward;
+                var nextState = moved ? Observe(next) : observations;
+                bool done = reached || attempt == learningSettings.MaxSteps;
+                policy.Observe(observations, action, reward, nextState, done);
+                observations = nextState;
+                position = next;
+
+                if (visible)
+                {
+                    if (moved)
+                    {
+                        trace.Add(position);
+                        world.DrawPaths(before.Points, trace);
+                    }
+                    trainingStatus = moved ? $"탐험 중  ·  행동 {attempt} / {learningSettings.MaxSteps}"
+                        : $"충돌  ·  행동 {attempt} / {learningSettings.MaxSteps}";
+                    if (!moved || Time.realtimeSinceStartup - shownAt > .08f)
+                    {
+                        SetTrainingStatus(trainingStatus);
+                        shownAt = Time.realtimeSinceStartup;
+                    }
+                    yield return world.Move(position, action.Angle, () => view.TrainingSpeed * ContinuousMap.StepLength,
+                        () => paused, moved ? 0f : .085f);
+                    sliceStarted = Time.realtimeSinceStartup;
+                }
+                else if (Time.realtimeSinceStartup - sliceStarted >= TrainingBudgetSeconds)
+                {
+                    SetTrainingStatus(trainingStatus);
+                    yield return null;
+                    sliceStarted = Time.realtimeSinceStartup;
+                }
+                if (done) break;
+            }
+
+            policy.EndEpisode();
+            bool followLatest = historyStart + HistoryPageSize >= rewards.Count;
+            rewards.Add(currentReward);
+            if (followLatest) historyStart = (rewards.Count - 1) / HistoryPageSize * HistoryPageSize;
+            recent.Enqueue(reached);
+            if (reached) recentGoals++;
+            if (recent.Count > 50 && recent.Dequeue()) recentGoals--;
+            ready = true;
+            if (visible)
+            {
+                SetTrainingStatus(reached ? "성공  ·  목적지 도착" : "실패  ·  최대 행동 횟수 도달");
+                ShowHistory();
+                yield return Hold(.36f);
+            }
+        }
+        EndTraining("학습 완료");
+        yield return PlayPolicy();
+    }
+
+    IEnumerator Hold(float duration)
+    {
+        while (duration > 0f || paused)
+        {
+            if (!paused) duration -= Time.unscaledDeltaTime;
+            yield return null;
+        }
+    }
+
+    void SetTrainingStatus(string message, bool refresh = true)
+    {
+        trainingStatus = message;
+        if (!refresh) return;
+        view.Result($"{Name}   ·   에피소드 {currentEpisode} / {learningSettings.Episodes}\n현재 누적 보상 {currentReward:F2}\n{TrainingSummary()}");
+        view.RunStatus(message);
+    }
+
+    void EndTraining(string status)
+    {
+        if (trainingClock != null)
+        {
+            trainingClock.Stop();
+            trainingSeconds = trainingClock.Elapsed.TotalSeconds;
+            trainingClock = null;
+        }
+        isTraining = paused = false;
+        if (ready) RememberNavigation();
+        view.TrainingControls(false, false);
+        UpdateTrainingView(status);
+        view.TrainedValues(ParameterText("현재 가중치와 편향", policy.Network?.Parameters));
+    }
+
+    PolicyState Observe(Vector2 position) => Map.Observe(position, legacyAngles, policy.Network != null);
+
+    Route Evaluate()
+    {
+        var route = new Route();
+        var position = Map.Start;
+        route.Points.Add(position);
+        for (int step = 0; step < learningSettings.MaxSteps; step++)
+        {
+            var action = policy.Choose(Observe(position), false);
+            route.Attempts++;
+            if (!Map.Step(position, action.Angle, out var next, out bool reached)) continue;
+            route.Distance += Vector2.Distance(position, next);
+            route.Points.Add(next);
+            position = next;
+            if (!reached) continue;
+            route.Reached = true;
+            break;
+        }
+        return route;
+    }
+
+    void RunSearch()
+    {
+        var timer = Stopwatch.StartNew();
+        var found = VisibilitySearch.Find(Map, view.Search);
+        timer.Stop();
+        var route = new Route { Reached = found.Path.Count > 0, Attempts = Mathf.Max(0, found.Path.Count - 1) };
+        route.Points.AddRange(found.Path);
+        for (int i = 1; i < found.Path.Count; i++)
+            route.Distance += Vector2.Distance(found.Path[i - 1], found.Path[i]);
+        var record = new RunRecord
+        {
+            Name = Name, Route = route, Expanded = found.Expanded, SearchMilliseconds = timer.Elapsed.TotalMilliseconds
+        };
+        world.DrawPaths(null, route.Points);
+        if (!route.Reached)
+        {
+            Complete(record);
+            return;
+        }
+        running = StartCoroutine(Animate(record));
+    }
+
+    public void Demonstrate()
+    {
+        if (running == null && ready) running = StartCoroutine(PlayPolicy());
+    }
+
+    IEnumerator PlayPolicy()
+    {
+        lastRoute = Evaluate();
+        world.DrawPaths(before?.Points, lastRoute.Points);
+        yield return Animate(new RunRecord { Name = Name, Route = lastRoute, TrainingSeconds = trainingSeconds });
+    }
+
+    IEnumerator Animate(RunRecord record)
+    {
+        UpdateControls(true);
+        view.Result(FormatRecord(record, "경로 계산 결과"));
+        view.RunStatus(record.Route.Reached ? "경로를 따라 이동 중입니다." : "학습된 정책의 경로를 시연 중입니다.");
+        yield return null;
+        if (view.NavigationDrive != 0 && record.Route.Points.Count > 1 && record.Route.Reached)
+        {
+            world.gameObject.SetActive(false);
+            yield return motor.FollowNavigation(Map, record.Route.Points,
+                view.NavigationDrive == 1 ? MotorSource.Prepared : MotorSource.Learned,
+                () => view.Speed, output => record.Motion = output, view.RunStatus);
+            if (!motor.Active) world.gameObject.SetActive(true);
+            record.MovementSeconds = record.Motion?.Seconds ?? 0;
+        }
+        else
+        {
+            motor.Close();
+            world.gameObject.SetActive(true);
+            var timer = Stopwatch.StartNew();
+            yield return world.Follow(record.Route.Points, () => view.Speed);
+            timer.Stop();
+            record.MovementSeconds = timer.Elapsed.TotalSeconds;
+        }
+        Complete(record);
+    }
+
+    void Complete(RunRecord record)
+    {
+        running = null;
+        view.Result(FormatRecord(record, "실행 결과"));
+        view.RunStatus(record.Motion.HasValue ? record.Motion.Value.Summary : record.Route.Reached ? "테크뇽이 목적지에 도착했습니다." :
+            record.Expanded.HasValue ? "현재 가시성 그래프에서 목적지 경로를 찾지 못했습니다." : "최대 이동 횟수 안에 목적지에 도착하지 못했습니다.");
+        UpdateControls(false);
+
+        string key = Map.MapKey();
+        if (!records.TryGetValue(key, out var matches))
+        {
+            matches = new List<RunRecord>();
+            records.Add(key, matches);
+        }
+        if (matches.Count == 30) matches.RemoveAt(0);
+        matches.Add(record);
+        UpdateComparison();
+    }
+
+    string FormatRecord(RunRecord record, string heading)
+    {
+        var route = record.Route;
+        string text = $"{heading}  /  {record.Name}\n{(heading == "실행 결과" ? "목적지 도착" : "경로의 목적지 도달 여부")}: {(route.Reached ? "성공" : "실패")}\n" +
+            $"이동 거리: {route.Distance:F2}  |  실제 이동: {Mathf.Max(0, route.Points.Count - 1)}회";
+        if (!record.Expanded.HasValue)
+            text += $"  |  행동: {route.Attempts}회\n" + TrainingSummary();
+        if (record.SearchMilliseconds.HasValue)
+            text += $"\n경로 탐색: {record.SearchMilliseconds.Value:F3} ms  |  탐색 노드: {record.Expanded.Value}";
+        if (heading == "실행 결과") text += $"\n시연 시간: {record.MovementSeconds:F2}초";
+        if (record.Motion.HasValue) text += "\n" + record.Motion.Value.Summary;
+        if (record.Expanded.HasValue && route.Reached)
+            text += "\n경로: " + string.Join(" → ", route.Points.Select(CellText));
+        if (record.Expanded.HasValue)
+        {
+            switch (view.Search)
+            {
+                case SearchMethod.DepthFirst: text += "\nDFS는 최단 경로를 보장하지 않습니다."; break;
+                case SearchMethod.BreadthFirst: text += "\nBFS는 그래프의 최소 구간 수를 찾습니다."; break;
+                default: text += "\n가시성 그래프에서 최소 이동 거리를 찾습니다."; break;
+            }
+        }
+        if (before != null && !record.Expanded.HasValue)
+            text += $"\n하늘색 학습 전: {(before.Reached ? "성공" : "실패")}, {before.Distance:F2}단위\n분홍색: 현재 정책 경로";
+        return text;
+    }
+
+    static string CellText(Vector2 cell) => $"({cell.x:F2}, {cell.y:F2})";
+
+    void UpdateComparison()
+    {
+        if (!records.TryGetValue(Map.MapKey(), out var matches))
+        {
+            view.Comparison("이 맵에서 완료한 실행이 아직 없습니다.");
+            return;
+        }
+        view.Comparison(string.Join("\n\n", matches.AsEnumerable().Reverse().Select(record =>
+        {
+            string time = record.SearchMilliseconds.HasValue
+                ? $"탐색 {record.SearchMilliseconds.Value:F3} ms  ·  노드 {record.Expanded}"
+                : record.TrainingSeconds.HasValue ? $"학습 {record.TrainingSeconds.Value:F2}초" : "불러온 정책";
+            return $"{record.Name}  ·  {(record.Route.Reached ? "성공" : "실패")}  ·  {record.Route.Distance:F2}단위  ·  " +
+                $"{Mathf.Max(0, record.Route.Points.Count - 1)}회\n{time}  ·  시연 {record.MovementSeconds:F2}초";
+        })));
+    }
+
+    string TrainingSummary()
+    {
+        string summary = learningSettings == null ? "" : $"완료 에피소드 {rewards.Count} / {learningSettings.Episodes}";
+        if (recent.Count > 0)
+            summary += $"  |  최근 {recent.Count}회 성공률 {(100f * recentGoals / recent.Count):F1}%\n최근 누적 보상 {rewards[rewards.Count - 1]:F2}";
+        if (policy != null && view.Learning != LearningMethod.Reinforce && !loaded)
+            summary += $"  |  탐험률 {policy.Epsilon:F3}";
+        if (trainingSeconds.HasValue) summary += $"\n학습 시간 {trainingSeconds.Value:F2}초";
+        if (loaded) summary = "불러온 모델  ·  이번 실행의 학습 기록 없음";
+        return summary;
+    }
+
+    void UpdateTrainingView(string status)
+    {
+        view.Result($"{Name}\n{TrainingSummary()}");
+        view.RunStatus(status);
+        ShowHistory();
+    }
+
+    public void ChangeHistoryPage(int offset)
+    {
+        int last = Mathf.Max(0, rewards.Count - 1) / HistoryPageSize * HistoryPageSize;
+        historyStart = Mathf.Clamp(historyStart + offset * HistoryPageSize, 0, last);
+        ShowHistory();
+    }
+
+    void ShowHistory()
+    {
+        int count = Mathf.Min(HistoryPageSize, rewards.Count - historyStart);
+        view.History(count == 0 ? "" : $"에피소드별 누적 보상 ({historyStart + 1}~{historyStart + count})\n" +
+            string.Join("  ·  ", rewards.Skip(historyStart).Take(count).Select((reward, i) => $"{historyStart + i + 1}: {reward:F2}")));
+        view.HistoryControls(historyStart > 0, historyStart + count < rewards.Count, rewards.Count > 0);
+    }
+
+    static string ParameterText(string title, float[] values)
+    {
+        if (values == null) return "";
+        return title + "\n입력→은닉 가중치\n" + Values(values, 0, QNetwork.HiddenBias) +
+            "\n은닉 편향\n" + Values(values, QNetwork.HiddenBias, QNetwork.Hidden) +
+            "\n은닉→출력 가중치\n" + Values(values, QNetwork.OutputWeights, QNetwork.Hidden * QNetwork.Output) +
+            "\n출력 편향\n" + Values(values, QNetwork.OutputBias, QNetwork.Output);
+    }
+
+    static string Values(float[] values, int start, int count) =>
+        string.Join(", ", values.Skip(start).Take(count).Select(value => value.ToString("G6", Culture)));
+
+    void UpdateControls(bool busy) => view.Controls(view.UsesLearning, view.Learning == LearningMethod.Dqn, busy, ready);
+
+    public void Stop()
+    {
+        if (running == null) return;
+        StopCoroutine(running);
+        running = null;
+        if (isTraining)
+        {
+            EndTraining("학습을 중지했습니다.");
+            ready = rewards.Count > 0;
+            if (ready)
+            {
+                lastRoute = Evaluate();
+                world.DrawPaths(before.Points, lastRoute.Points);
+            }
+        }
+        else
+        {
+            view.Result($"{Name}  /  이동 중지" + (view.UsesLearning ? "\n" + TrainingSummary() : ""));
+            motor.Close();
+            if (cameraEnabled) world.gameObject.SetActive(true);
+            view.RunStatus("이동을 중지했습니다. 이 실행은 비교에 기록되지 않습니다.");
+        }
+        UpdateControls(false);
+    }
+
+    public void ResetLearning()
+    {
+        Stop();
+        motor.Close();
+        world.gameObject.SetActive(true);
+        ClearPolicy();
+        world.Place(Map.Start);
+        world.DrawPaths(null, null);
+        UpdateTrainingView("학습을 초기화했습니다. 설정에서 새 학습을 시작할 수 있습니다.");
+        UpdateControls(false);
+    }
+
+    void ClearPolicy()
+    {
+        policy = null;
+        learningSettings = null;
+        ready = loaded = isTraining = paused = legacyCardinalOnly = legacyAngles = false;
+        before = lastRoute = null;
+        trainingSeconds = null;
+        rewards.Clear();
+        recent.Clear();
+        recentGoals = historyStart = currentEpisode = 0;
+        ShowHistory();
+        view.InitialValues("");
+        view.TrainedValues("");
+    }
+
+    public void BackToSettings()
+    {
+        Stop();
+        view.SetSpeedInput(view.Speed);
+        motor.Close();
+        world.gameObject.SetActive(true);
+        RepaintMap();
+        view.ShowSettings();
+        OpenSettings();
+    }
+
+    bool loaded, legacyCardinalOnly, legacyAngles;
+
+    public void Save()
+    {
+        if (running != null || !ready || !(policy is DqnTrainer dqn)) return;
+        try
+        {
+            var model = new ModelFile { version = 3, input = QNetwork.Input, hidden = QNetwork.Hidden, legacyAngles = legacyAngles,
+                output = QNetwork.Output, cardinalOnly = legacyCardinalOnly, parameters = dqn.Network.Parameters };
+            File.WriteAllText(ModelPath, JsonUtility.ToJson(model, true));
+            view.RunStatus("DQN 저장 완료.\n" + ModelPath);
+        }
+        catch (Exception ex) { view.RunStatus("DQN 저장 실패. " + ex.Message); }
+    }
+
+    public void OpenSavedDqn()
+    {
+        if (!AppliedDimensions() || !TryNumber("speed", "이동 속도", .25f, 10f, out float speed) ||
+            !TryInteger("steps", "최대 이동 횟수", 500, out int steps)) return;
+        if (!ReadSavedModel(out var model, out var parameters, view.SettingsStatus)) return;
+        editing = false;
+        world.Highlight(Map, -1);
+        view.ShowRun(speed);
+        UpdateComparison();
+        InstallModel(model, parameters, steps);
+    }
+
+    public void Load()
+    {
+        if (running != null) return;
+        if (!TryInteger("steps", "최대 이동 횟수", 500, out int maxSteps))
+        {
+            view.RunStatus("설정에서 최대 이동 횟수를 1~500 사이로 지정하세요.");
+            return;
+        }
+        if (ReadSavedModel(out var model, out var parameters, view.RunStatus))
+            InstallModel(model, parameters, maxSteps);
+    }
+
+    bool ReadSavedModel(out ModelFile model, out float[] parameters, Action<string> status)
+    {
+        model = null;
+        parameters = null;
+        try
+        {
+            model = JsonUtility.FromJson<ModelFile>(File.ReadAllText(ModelPath));
+            parameters = ReadParameters(model);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            status("DQN 불러오기 실패. " + ex.Message);
+            return false;
+        }
+    }
+
+    void InstallModel(ModelFile model, float[] parameters, int maxSteps)
+    {
+        ClearPolicy();
+        learningSettings = new LearningSettings { MaxSteps = maxSteps, InitialParameters = parameters };
+
+        legacyCardinalOnly = model.version == 1 || model.cardinalOnly;
+        legacyAngles = model.version < 3 || model.legacyAngles || legacyCardinalOnly;
+        policy = new DqnTrainer(learningSettings, new System.Random(), legacyAngles,
+            legacyCardinalOnly ? 4 : QNetwork.Output);
+        ready = loaded = true;
+        RememberNavigation();
+        lastRoute = Evaluate();
+        world.Place(Map.Start);
+        world.DrawPaths(null, lastRoute.Points);
+        view.TrainedValues(ParameterText("불러온 가중치와 편향", policy.Network.Parameters));
+        UpdateTrainingView(legacyAngles
+            ? $"이전 DQN의 월드 기준 {(legacyCardinalOnly ? 4 : 8)}방향을 새 공간에서 시연합니다."
+            : "DQN을 불러왔습니다. 학습된 AI 시연을 눌러 이동을 확인하세요.");
+        UpdateControls(false);
+    }
+    static float[] ReadParameters(ModelFile model)
+    {
+        if (model?.parameters == null || model.hidden != QNetwork.Hidden ||
+            model.parameters.Any(p => float.IsNaN(p) || float.IsInfinity(p) || Mathf.Abs(p) > 1000000f))
+            throw new InvalidDataException("모델 가중치가 유효하지 않습니다.");
+        if ((model.version == 2 || model.version == 3) && model.input == QNetwork.Input && model.output == QNetwork.Output &&
+            model.parameters.Length == QNetwork.ParameterCount) return model.parameters;
+        if (model.version != 1 || model.input != 8 || model.output != 4 || model.parameters.Length != 212)
+            throw new InvalidDataException("지원하지 않는 모델 구조입니다.");
+
+        // 기존 입력 8개와 상하좌우 출력은 같은 순서다. 대각선 출력은 제외한다.
+        var converted = new float[QNetwork.ParameterCount];
+        Array.Copy(model.parameters, converted, 8 * QNetwork.Hidden);
+        Array.Copy(model.parameters, 128, converted, QNetwork.HiddenBias, QNetwork.Hidden);
+        for (int j = 0; j < QNetwork.Hidden; j++)
+            Array.Copy(model.parameters, 144 + j * 4, converted, QNetwork.OutputWeights + j * QNetwork.Output, 4);
+        Array.Copy(model.parameters, 208, converted, QNetwork.OutputBias, 4);
+        return converted;
+    }
+}
