@@ -7,7 +7,7 @@
 Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 있습니다.
 
 1. [Technyong-Windows-x64.exe](Technyong-Windows-x64.exe)를 다운로드합니다. GitHub 파일 화면이 열리면 **Download**를 누릅니다.
-2. 받은 EXE를 더블클릭합니다. 실행에 필요한 파일을 임시 폴더에 자동으로 풀고 게임을 시작합니다.
+2. 받은 EXE를 더블클릭합니다. 실행에 필요한 파일을 임시 폴더에 자동으로 풀고 게임을 시작합니다. 처음 실행할 때 Microsoft Defender SmartScreen의 **Windows의 PC 보호** 화면이 뜨면, 이 저장소에서 받은 파일인지 확인한 뒤 **추가 정보(More info)** 또는 **자세히 보기**를 누르고 **실행(Run anyway)**을 선택합니다. [Microsoft SmartScreen 안내](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
 3. 시작 화면에서 **Start**를 누르고 캐릭터를 선택합니다. 처음 실행한다면 **최종 장애물 달리기**에서 기본 설정으로 **최종 달리기 실행**을 누르면 코스 완주 흐름을 볼 수 있습니다. [화면별 사용법](#실제-실행-화면으로-따라-하기)
 
 ## Unity에서 실행
