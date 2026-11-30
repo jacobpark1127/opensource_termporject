@@ -42,6 +42,18 @@
 3. **고속 백그라운드 학습과 시각화의 동시 달성**: 화면 재생이 끝날 때까지 학습이 멈추는 기존 교육용 시뮬레이터의 답답함과, 학습 과정을 전혀 볼 수 없는 연구용 CLI 툴의 한계를 **표시용 씬 + 헤드리스 물리 씬 동시 실행(최대 10회 스냅샷 + 조기 완료 시 즉시 최종 시연)** 구조로 해결했습니다.
 4. **비교 실험에 특화된 사용자 제작 환경**: 추천 코스 1·2를 불러와 바로 실행하거나 장애물·허들을 자유롭게 수정·저장할 수 있고, 동일 맵에서 고전 탐색 4종과 RL 3종의 이동 거리·시간·성공률을 한눈에 비교할 수 있습니다.
 
+### 2.3 `ReinforcePolicy` 설계 근거: 순수 Monte-Carlo REINFORCE와의 차이
+
+UI 및 프리셋에서 **REINFORCE**로 제공되는 길찾기 정책([`ReinforcePolicy`](Assets/Scripts/LearningPolicy.cs))은 고전적인 순수 온폴리시 Monte-Carlo REINFORCE(Williams, 1992)가 아니라, **Double Q-Critic + Polyak 타깃 크리틱(`PolyakTau = 0.02`) + 볼츠만 KL 정책 증류(`PolicyTau = 0.08`) + Self-Imitation Learning(`SilWeight = 0.15`) 기반의 Off-Policy Actor-Critic** 구조로 구현되어 있습니다.
+
+| 구분 | 순수 Monte-Carlo REINFORCE | 본 프로젝트 `ReinforcePolicy` 구현 |
+| --- | --- | --- |
+| **데이터 활용** | 온폴리시(에피소드 종료 후 1회 갱신 후 폐기) | 오프폴리시 경험 재생(`4000`) + 최단 성공 경로 버퍼(`1024`) 재사용 |
+| **기울기 추정** | 에피소드 전체 누적 수익 $G_t$ 기반 직접 정책 경사 | Double Q-Critic / Polyak 타깃 크리틱 가치 분포로부터 볼츠만 KL 정책 증류 |
+| **성공 경험 강화** | 희소 성공 에피소드가 드물면 학습이 쉽게 정체 | 최단 성공 경로를 우선 샘플링하는 Self-Imitation Learning(`SilWeight = 0.15`) 및 에피소드 종료 후 2패스 추가 증류 |
+
+- **채택 근거**: 연속 좌표 3D 장애물 맵에서는 에이전트가 작은 각도 오차로도 벽에 충돌하거나 국소 경로에 갇히기 쉬워, 순수 Monte-Carlo 방식의 높은 수익 분산과 낮은 샘플 효율만으로는 권장 에피소드(900회) 내에 안정적으로 수렴시키기 어렵습니다. 크리틱 기준선과 타깃 네트워크로 가치 추정의 분산을 낮추고, 성공 경로 리플레이를 정책 증류와 결합함으로써 제한된 CPU 연산 예산 안에서도 DQN과 대등한 수렴 안정성을 확보했습니다.
+
 ---
 
 ## 3. 물리 법칙을 적용한 시뮬레이션
@@ -106,3 +118,34 @@
 | 추천 코스 2 | 사람 | 추천 AI (Q-learning) | 성공 | 12.91초 | 16.86 | 0회 | 성공 |
 | 추천 코스 2 | 사람 | 추천 AI (DQN) | 성공 | 15.47초 | 18.60 | 2회 | 성공 |
 | 추천 코스 2 | 사람 | 추천 AI (REINFORCE) | 성공 | 11.37초 | 15.51 | 0회 | 성공 |
+
+> **실험 조건 및 결과 해석 (추천 코스 1의 DQN·REINFORCE 동일 수렴 원인)**
+> - **결정적 실험 조건**: `RunningCourse.RecommendedAiRoute`는 재현성을 위해 알고리즘별 고정 난수 시드(`101 + (int)method * 37`: Q-learning 101, DQN 138, REINFORCE 175)로 정책을 학습한 뒤, 탐험을 끈 결정적 평가(`explore = false`)로 최단 성공 경로를 추출합니다. 이어서 `RunningCourse.SmoothPolyline`으로 시야선 단축(line-of-sight shortcutting)과 모서리 안전 여유(`CourseCornerPadding`) 보정을 적용하고, `WithHurdle`로 허들 앞 정렬·도약·착지 구간을 결합합니다.
+> - **추천 코스 1 동일 수치 이유**: 추천 코스 1은 중앙 벽과 단일 허들을 통과하는 지배적인 최적 통로가 하나뿐입니다. DQN과 REINFORCE가 모두 이 동일 통로로 수렴하면, 원본 RL 경로의 미세한 지그재그 차이는 `SmoothPolyline` + `WithHurdle` 단계에서 동일한 평활화 경유점(waypoint) 시퀀스로 정리됩니다. 이후 고정 시간 간격(`0.01s`) 물리 시뮬레이션은 동일한 초기 상태와 경유점에 대해 결정적으로 동작하므로, 테크뇽(`28.05초 / 13.50`)과 사람(`12.98초 / 17.39`) 모두 두 알고리즘의 완주 시간과 이동 거리가 동일하게 나타납니다.
+> - **추천 코스 2 분기 차이**: 반면 갈림길이 존재하는 추천 코스 2에서는 알고리즘별로 선택한 세부 우회 경로와 경유점 배치가 달라져 완주 시간·이동 거리·충돌 횟수에 명확한 차이가 관찰됩니다.
+
+### 4.3 재현 가능한 경량 자동화 단위 테스트 (`Assets/Tests/Editor/CoreUnitTests.cs`)
+
+외부 테스트 프레임워크 의존성 없이 핵심 알고리즘과 데이터 무결성을 빠르게 재검증할 수 있도록 Unity Editor 단위 테스트를 추가했습니다.
+
+- **검증 범위**: `ContinuousMap` 충돌·경로 유효성 및 측지 거리 맵, `VisibilitySearch`(A\*·다익스트라·BFS·DFS) 경로 산출, `QNetwork` 순전파/역전파 유한성 및 랜덤·추천 초기값 규격, `TabularPolicy`·`DqnTrainer`·`ReinforcePolicy` 학습 스텝 및 파라미터 유한성, `MotorPolicy` 랜덤·추천 초기값 및 `MotorOptimizer` 초기 중심 보존, `DataFiles` JSON 직렬화·역직렬화 및 호환성 검증.
+- **실행 방법**:
+  - Unity 에디터 상단 메뉴 **Tools → Technyong → Run Core Unit Tests**
+  - 배치모드 CLI: `Unity.exe -batchmode -quit -projectPath "<opensource 경로>" -executeMethod CoreUnitTests.RunBatch -logFile test.log`
+
+---
+
+## 5. 한계점 및 향후 개선 과제 (Limitations & Future Work)
+
+1. **단일 허들 높이(`0.18 m`) 전제와 장애물 다양성 확장**
+   - 현재 점프 학습과 최종 코스의 허들 통과 로직(`RunningCourse.WithHurdle`, `MotorPolicy.Jump`)은 표준 높이 `0.18 m`의 낮은 허들을 전제로 접근 거리(`launchOffset`)와 착지 기준을 설계했습니다.
+   - 향후에는 장애물 높이·폭을 관측 벡터에 직접 포함해 다양한 높이의 단차·연속 허들·경사로까지 일반화하는 가변 지형 정책으로 확장할 수 있습니다.
+2. **보상 셰이핑(`GeodesicPotential`) 의존성**
+   - 연속 좌표 길찾기 AI는 희소 보상 문제를 완화하기 위해 맵의 측지 거리장(`GeodesicPotential`) 기반 보상 셰이핑을 활용합니다.
+   - 향후에는 보상 셰이핑 없이도 스스로 탐색을 확장할 수 있도록 자동 커리큘럼 학습(목표 거리 점진 증가)이나 방문 횟수·예측 오차 기반 내재적 보상(Intrinsic Reward) 옵션을 추가해 비교 실험할 수 있습니다.
+3. **CPU 기반 순수 C# 신경망 연산의 확장성 한계**
+   - Zero-Setup 단일 실행 파일 배포를 위해 `QNetwork`와 `MotorPolicy`를 순수 C# 루프(CPU 단일 스레드)로 구현했습니다. 현재 규모의 경량 네트워크(680·668 파라미터)에서는 충분히 빠르지만, 은닉층을 크게 늘리거나 카메라 영상 등 고차원 관측을 입력받기에는 연산 한계가 있습니다.
+   - 향후에는 Unity Burst/Jobs 기반 병렬화 또는 `com.unity.ai.inference`(ONNX) 기반 GPU/SIMD 추론 백엔드를 선택적으로 결합하는 방향으로 확장할 수 있습니다.
+4. **대형 UI·시뮬레이션 클래스의 모듈 분리**
+   - 빠른 프로토타이핑과 코드 기반 UI 생성을 위해 `SimulationView` / `SimulationView.Features`, `MotorSimulation`, `SimulationApp`에 다수의 화면·상태 로직이 집중되어 있습니다.
+   - 향후에는 화면별 프레젠터(MVP/MVVM) 분리, 설정·결과 모달 컴포넌트화, 그리고 장기적으로 Unity UI Toolkit(UXML/USS) 전환을 통해 유지보수성과 테스트 용이성을 높일 계획입니다.

@@ -25,7 +25,7 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 
 #### 1. 시작 및 캐릭터 선택
 
-**Start**를 누른 뒤 **테크뇽** 또는 **사람모델** 카드를 클릭합니다. 기능 선택 화면에서 걷기, 길찾기, 점프, 최종 장애물 달리기 중 하나를 엽니다. 다른 캐릭터를 써 보려면 메뉴의 **캐릭터 설정**을 누릅니다.
+**Start**를 누른 뒤 **테크뇽** 또는 **사람모델** 카드를 클릭합니다. **학습 선택** 화면에서 걷기, 길찾기, 점프, 최종 장애물 달리기 중 하나를 엽니다. 다른 캐릭터를 써 보려면 메뉴의 **캐릭터 설정**을 누릅니다.
 
 ![Game 탭에서 Play를 누른 뒤 표시되는 시뮬레이터 시작 화면](docs/screenshots/start.png)
 
@@ -102,6 +102,7 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 - 걷기 화면에서는 목적지 X·Z를 입력하거나 **맵에서 걷기 목적지 선택**으로 바닥을 클릭합니다. 점프 화면은 높이 0.18의 장애물을 넘고 착지하는 연습장입니다.
 - 학습 방식은 에피소드 보상에 기반한 **쌍대 진화 전략 정책 탐색(`paired-es-gait-v3`)**입니다. 중력 기준 고관절 피치 보정(`hipLocal = hipWorld - torsoPitch`)과 연속 위상 적분 기반 **걷기↔달리기 전환 제어** 위에 신경망(`36 → 14(tanh) → 10`, 직접 입력 668개)이 관절 목표 각도 8개 + 보행 페이스 보정 + 상체 기울기 보정을 더합니다.
 - 물리는 **0.01초** 고정 간격으로 계산합니다. 두 에피소드(1쌍)가 완료되면 중지 또는 종료 시 파일 저장을 선택할 수 있으며, 시연에서는 **기본 추천 버전** 또는 **사용자 학습 버전**을 고를 수 있습니다.
+- **신경망 초기값 설정**: 기본 상태는 **무작위**이며 화면 진입 시 즉시 668개 무작위 초기값을 생성해 보유합니다. **설정된 무작위 초기값 보기**로 현재 생성된 가중치·편향을 펼쳐 확인할 수 있고, **무작위** 버튼을 다시 누를 때마다 새로운 초기값으로 갱신되며 학습 시작 시 화면에 표시된 바로 그 초기값이 그대로 적용됩니다. **추천값 불러오기**를 적용하면 추천 하이퍼파라미터와 함께 **직접 입력**으로 자동 전환되며 캐릭터·과제별 추천 초기 가중치가 입력칸에 채워집니다.
 
 ## 최종 장애물 달리기 · 추천 AI 길찾기 · 결과 모달
 
@@ -112,7 +113,7 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 2. **주행 안정화**: 코너 진입 전 자동 감속, 캐릭터별 부드러운 헤딩 선회(`smoothHeading`), 허들 앞 1.35m 직진 정렬(`align`)·자세 안정화(`yawErr` 정렬 검사), 착지 후 직진 자세 복귀(`postLand`), 테크뇽 전용 짧은 다리 점프 관절 토크 튜닝을 통해 추천 코스 1·2에서 두 캐릭터 모두 실제 물리 기반으로 안정 완주합니다.
 3. **완주 성공 / 실패 결과 모달 (`courseResultModal`)**:
    - 주행이 완료되면 배경 딤 처리된 중앙 결과 모달에 **완주 성공!**(에메랄드 강조) 또는 **완주 실패**(크림슨 강조 + 실패 사유: `넘어짐`, `점프 구간 실패`, `시간 초과`, `점프 지점 미도달`)와 핵심 지표 카드(완주 시간, 이동 거리, 충돌 횟수, 점프 성공 여부, 캐릭터·걷기/점프/길찾기 조합)를 표시합니다.
-   - **다시 달리기 / 다시 도전**(출발지 대기 상태로만 초기화 후 설정 패널 복귀, 사용자가 `최종 달리기 실행` 클릭 시 시작), **설정으로 돌아가기 / 설정 수정**, **기능 선택** 버튼을 제공하며, 모달이 열린 동안 배경 클릭과 카메라 조작을 차단합니다(`ModalOpen`).
+   - **다시 달리기 / 다시 도전**(출발지 대기 상태로만 초기화 후 설정 패널 복귀, 사용자가 `최종 달리기 실행` 클릭 시 시작), **설정으로 돌아가기 / 설정 수정**, **학습 선택** 버튼을 제공하며, 모달이 열린 동안 배경 클릭과 카메라 조작을 차단합니다(`ModalOpen`).
    - 사용자가 직접 **중지** 버튼을 눌러 중단한 경우에는 실패 팝업을 띄우지 않습니다.
 4. **코스 맵 편집**: **추천 코스 1 (기본)**, **추천 코스 2 (갈림길)** 프리셋 불러오기, `6~32` 빈 코스 생성, 벽·상자·기둥·바위·낮은 허들 배치·이동·회전(`−15°`/`+15°`)·삭제·배율(`0.5~2`), `course-map.json` 저장·불러오기를 지원합니다.
 
@@ -130,7 +131,11 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 | 일반 탐색 (다익스트라 · A* · BFS · DFS) | 가시성 그래프 기반 연속 좌표 최단 거리 / 최소 구간 탐색 | — |
 | **Q-learning** | 0.25단위 정밀 상태 이산화(`FineBinCount`), 방문 기반 학습률 감쇠, 역방향 백업 및 자기충돌 부트스트랩 제거 | 도착 `30` · 충돌 `-2.5` · 이동 `-0.04` · `700회` · 최대 `220틱` · 학습률 `0.45` · `ε 1→0.02 (×0.993)` |
 | **DQN** | **12 → 32(LeakyReLU) → 8** (680파라미터) Double DQN, Polyak 타깃(`0.02`), 경험 재생(`4000`) + 최단 성공 경로 리플레이(`1024`), 평가 시 유효 행동 마스킹 | 도착 `35` · 충돌 `-2.2` · 이동 `-0.03` · `800회` · 최대 `240틱` · 학습률 `0.009` · `ε 1→0.01 (×0.994)` |
-| **REINFORCE** | **12 → 32(LeakyReLU) → 8** Actor-Critic + 타깃 크리틱 기반 볼츠만 KL 정책 증류(`PolicyTau 0.08`) + Self-Imitation(`0.15`), 평가 시 유효 행동 마스킹 | 도착 `40` · 충돌 `-2.0` · 이동 `-0.02` · `900회` · 최대 `240틱` · 학습률 `0.009` · `ε 1→0.02 (×0.9945)` |
+| **REINFORCE (Off-Policy Actor-Critic)** | **12 → 32(LeakyReLU) → 8** (680파라미터) Double Q-Critic + Polyak 타깃 크리틱(`0.02`) + 볼츠만 KL 정책 증류(`PolicyTau 0.08`) + 경험 재생(`4000`) 및 최단 성공 경로 Self-Imitation(`0.15`), 평가 시 유효 행동 마스킹 | 도착 `40` · 충돌 `-2.0` · 이동 `-0.02` · `900회` · 최대 `240틱` · 학습률 `0.009` · `ε 1→0.02 (×0.9945)` |
+
+> **설계 참고 — `ReinforcePolicy`와 순수 Monte-Carlo REINFORCE의 차이**: 순수 온폴리시 Monte-Carlo REINFORCE(Williams, 1992)는 에피소드 단위 수익의 분산이 크고 희소한 목표 도달 보상 환경에서 샘플 효율이 낮아, 연속 좌표 3D 장애물 맵에서 제한된 에피소드(900회) 내에 안정적으로 수렴하기 어렵습니다. 본 프로젝트의 `ReinforcePolicy`(`LearningPolicy.cs`)는 이를 개선하기 위해 Double Q-Critic과 Polyak 타깃 크리틱으로 가치 기준선을 추정하고, 경험 재생 및 최단 성공 경로 버퍼를 활용한 볼츠만 KL 정책 증류와 Self-Imitation Learning을 결합한 **Off-Policy Actor-Critic** 구조로 분산 감소와 수렴 안정성을 확보했습니다.
+
+- **길찾기 신경망 초기값 설정 (DQN · REINFORCE)**: 기본 모드는 **무작위**(680개 Xavier 초기값)이며 **설정된 무작위 초기값 보기**로 현재 값을 확인하고, **무작위** 버튼을 누를 때마다 새 값으로 재생성할 수 있습니다. 학습 시작 시 화면에 생성된 초기값이 그대로 적용되어 결과 화면의 **초기 가중치와 편향**과 100% 일치합니다. **추천값 불러오기**를 적용하면 추천 하이퍼파라미터와 함께 **직접 입력**으로 자동 전환되며 알고리즘별 추천 초기 가중치 680개가 자동 입력됩니다(신경망이 없는 Q-learning은 초기값 영역 숨김 유지).
 
 ## 코드 구성
 
@@ -154,8 +159,22 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 
 프로젝트 제작 배경, 기존 시뮬레이션과의 차별점, 그리고 Unity 6000.6.11f1 Windows 64비트 빌드 기준 전체 E2E 검증 결과(42/42 통과, 최종 장애물 달리기 20/20 전 조합 완주 결과표)는 [report-readme.md](report-readme.md)에 정리되어 있습니다.
 
+### 핵심 로직 단위 테스트 실행
+
+외부 테스트 패키지 의존성 없이 핵심 알고리즘과 데이터 호환성을 검증하는 Editor 단위 테스트가 [`Assets/Tests/Editor/CoreUnitTests.cs`](Assets/Tests/Editor/CoreUnitTests.cs)에 포함되어 있습니다.
+
+- **Unity 에디터에서 실행**: 상단 메뉴 **Tools → Technyong → Run Core Unit Tests** 선택 (Console 창에서 통과 결과 확인)
+- **CLI(배치모드)에서 실행**:
+  ```powershell
+  Unity.exe -batchmode -quit -projectPath "<opensource 경로>" -executeMethod CoreUnitTests.RunBatch -logFile test.log
+  ```
 
 ## 출처 및 라이선스
+
+### 프로젝트 라이선스
+
+- 본 프로젝트의 자체 제작 코드(`Assets/Scripts/`, `Assets/Tests/`, `tools/` 등)는 **[MIT License](LICENSE)**를 따릅니다.
+- Unity 패키지 및 아래 제3자 구성요소에는 각 구성요소의 원본 라이선스가 별도로 적용됩니다.
 
 ### 사용한 템플릿과 패키지
 
@@ -164,7 +183,7 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 - Unity 에디터 6000.6.11f1과 프로젝트 템플릿의 `Assets/TutorialInfo` 파일 및 URP 아이콘이 포함됩니다. 이 파일들에서 별도의 라이선스 전문은 확인되지 않았습니다. [Unity 이용약관](https://unity.com/legal/terms-of-service)
 - 직접 지정한 Input System 1.20.1, Universal RP 17.6.0, uGUI 2.6.0은 **Unity Companion License**입니다. JetBrains Rider Editor 3.1.0과 Visual Studio Editor 2.0.28은 **MIT License**, Unity Version Control 2.14.0은 **Unity Package Distribution License**, AI Assistant 2.22.0-pre.2·AI Inference 2.6.1·Pipeline 1.0.1은 **Unity 이용약관**을 명시합니다. [Unity Companion License](https://unity.com/legal/licenses/unity-companion-license) · [Unity Package Distribution License](https://unity.com/legal/licenses/unity-package-distribution-license)
 - 설치된 패키지의 제3자 고지에는 URP의 NVIDIA FXAA, Render Pipelines Core의 Bullet Physics·RadeonRays·Sobol sampler, AI Inference의 Google.Protobuf·ONNX·MSAGL, Visual Studio Editor의 VSWhere·EnvDTE, Mono.Cecil 및 Newtonsoft.Json 등이 포함됩니다. 저작권 고지와 라이선스 전문은 설치된 패키지의 `LICENSE.md`와 `Third Party Notices.md`에 있습니다. 전체 직접·간접 의존성의 버전은 [packages-lock.json](Packages/packages-lock.json)에 기록되어 있습니다.
-- 프로젝트 자체 제작 코드는 과제 제출용이며, 저작권자의 사전 허가 없이 외부에서 사용·복제·수정·배포할 수 없습니다. Unity 패키지와 기타 제3자 구성요소에는 각 구성요소의 라이선스가 적용됩니다.
+
 ### 알고리즘 관련 참고 문헌
 
 다음 문헌은 구현된 알고리즘의 이론을 이해하기 위한 참고 자료입니다. 각 구현은 해당 논문의 기본 알고리즘을 프로젝트 환경에 맞게 변경한 부분이 있습니다.
@@ -172,5 +191,5 @@ Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 실행할 수 
 - Q-learning — Watkins와 Dayan, “Q-learning” (1992). [논문](https://doi.org/10.1007/BF00992698)
 - DQN — Mnih 외, “Human-level control through deep reinforcement learning” (2015). [논문](https://doi.org/10.1038/nature14236)
 - Double DQN — van Hasselt, Guez와 Silver, “Deep Reinforcement Learning with Double Q-learning” (2016). [논문](https://doi.org/10.1609/aaai.v30i1.10295)
-- REINFORCE — Williams, “Simple statistical gradient-following algorithms for connectionist reinforcement learning” (1992). 프로젝트의 해당 구현은 Actor-Critic과 추가적인 학습 기법을 결합합니다. [논문](https://doi.org/10.1007/BF00992696)
+- REINFORCE — Williams, “Simple statistical gradient-following algorithms for connectionist reinforcement learning” (1992). 본 프로젝트의 `ReinforcePolicy`는 순수 온폴리시 Monte-Carlo 방식 대신 Double Q-Critic, Polyak 타깃 크리틱, 볼츠만 KL 정책 증류, Self-Imitation Learning을 결합한 Off-Policy Actor-Critic 변형으로 구현했습니다. [논문](https://doi.org/10.1007/BF00992696)
 - 진화 전략 — Salimans 외, “Evolution Strategies as a Scalable Alternative to Reinforcement Learning” (2017). 걷기·점프 정책은 쌍대 노이즈를 이용한 진화 전략으로 학습합니다. [논문](https://arxiv.org/abs/1703.03864)

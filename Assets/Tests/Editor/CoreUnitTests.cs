@@ -1,0 +1,281 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEditor;
+using UnityEngine;
+
+/// <summary>
+/// 외부 테스트 패키지 의존성 없이 핵심 시뮬레이션 로직(맵, 가시성 탐색, 신경망, RL 정책,
+/// 물리 최적화, JSON 직렬화/호환성)을 검증하는 경량 Editor 단위 테스트 러너.
+/// </summary>
+public static class CoreUnitTests
+{
+    sealed class TestFailureException : Exception
+    {
+        public TestFailureException(string message) : base(message) { }
+    }
+
+    static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new TestFailureException(message);
+    }
+
+    [MenuItem("Tools/Technyong/Run Core Unit Tests")]
+    public static void RunFromMenu()
+    {
+        int failed = ExecuteAll(out int passed);
+        if (failed == 0)
+            Debug.Log($"[CoreUnitTests] ALL PASSED ({passed}/{passed})");
+        else
+            Debug.LogError($"[CoreUnitTests] FAILED ({failed} failed, {passed} passed)");
+    }
+
+    public static void RunBatch()
+    {
+        int failed = ExecuteAll(out int passed);
+        Debug.Log($"[CoreUnitTests] BATCH SUMMARY: passed={passed}, failed={failed}");
+        EditorApplication.Exit(failed == 0 ? 0 : 1);
+    }
+
+    static int ExecuteAll(out int passed)
+    {
+        var cases = new (string Name, Action Test)[]
+        {
+            ("ContinuousMap_CollisionAndGeodesic", TestContinuousMap),
+            ("VisibilitySearch_AllFourAlgorithms", TestVisibilitySearch),
+            ("VisibilitySearch_BlockedMapReturnsEmpty", TestVisibilitySearchBlocked),
+            ("QNetwork_ForwardBackwardAndInitParameters", TestQNetwork),
+            ("LearningPolicies_TrainingStepsAndValidation", TestLearningPolicies),
+            ("MotorPolicyAndOptimizer_InitAndCompatibility", TestMotorPolicyAndOptimizer),
+            ("DataFiles_SerializationAndValidation", TestDataFilesAndSerialization),
+        };
+
+        passed = 0;
+        int failed = 0;
+        foreach (var (name, test) in cases)
+        {
+            try
+            {
+                test();
+                passed++;
+                Debug.Log($"[CoreUnitTests] PASS: {name}");
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Debug.LogError($"[CoreUnitTests] FAIL: {name} -> {ex.Message}");
+            }
+        }
+        return failed;
+    }
+
+    static void TestContinuousMap()
+    {
+        var map = new ContinuousMap(10, 10);
+        Assert(map.PointClear(map.Start), "Start must be clear on empty map.");
+        Assert(map.PointClear(map.Goal), "Goal must be clear on empty map.");
+        Assert(map.SegmentClear(map.Start, map.Goal), "Direct segment must be clear on empty map.");
+        Assert(!map.PointClear(new Vector2(0.1f, 5f)), "Point inside boundary radius must not be clear.");
+
+        var centerWall = new MapObstacle(ObstacleKind.Wall, new Vector2(5f, 5f), 0f, 1f);
+        Assert(map.TryObstacle(-1, centerWall, out string err), "Center wall placement failed: " + err);
+        Assert(!map.PointClear(new Vector2(5f, 5f)), "Wall center must be blocked.");
+        Assert(!map.SegmentClear(new Vector2(5f, 2f), new Vector2(5f, 8f)), "Segment through wall must be blocked.");
+
+        float[] geo = map.GeodesicPotential();
+        Assert(geo != null && geo.Length == map.BinCount, "GeodesicPotential length mismatch.");
+        var startObs = map.Observe(map.Start, false, false);
+        Assert(DataFiles.Finite(geo[startObs.Bin]), "Start bin must have finite geodesic distance.");
+    }
+
+    static void TestVisibilitySearch()
+    {
+        var course = RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0));
+        var lengths = new Dictionary<SearchMethod, float>();
+
+        foreach (SearchMethod method in Enum.GetValues(typeof(SearchMethod)))
+        {
+            var res = VisibilitySearch.Find(course, method);
+            Assert(res.Path.Count >= 2, $"{method} failed to find a path.");
+            Assert(Vector2.Distance(res.Path[0], course.Start) < 1e-4f, $"{method} path must begin at Start.");
+            Assert(Vector2.Distance(res.Path[res.Path.Count - 1], course.Goal) < 1e-4f, $"{method} path must end at Goal.");
+
+            float totalLen = 0f;
+            for (int i = 0; i < res.Path.Count - 1; i++)
+            {
+                Assert(course.SegmentClear(res.Path[i], res.Path[i + 1]), $"{method} segment {i} intersects obstacle.");
+                totalLen += Vector2.Distance(res.Path[i], res.Path[i + 1]);
+            }
+            lengths[method] = totalLen;
+        }
+
+        Assert(Mathf.Abs(lengths[SearchMethod.AStar] - lengths[SearchMethod.Dijkstra]) < 1e-3f,
+            $"A* ({lengths[SearchMethod.AStar]:F4}) and Dijkstra ({lengths[SearchMethod.Dijkstra]:F4}) optimal lengths must match.");
+    }
+
+    static void TestVisibilitySearchBlocked()
+    {
+        var map = new ContinuousMap(8, 8);
+        map.TryEndpoint(new Vector2(1.5f, 1.5f), true, out _);
+        map.TryEndpoint(new Vector2(6.5f, 6.5f), false, out _);
+        // 가로 전체를 벽으로 완전히 차단
+        map.TryObstacle(-1, new MapObstacle(ObstacleKind.Wall, new Vector2(1.6f, 4f), 0f, 1f), out _);
+        map.TryObstacle(-1, new MapObstacle(ObstacleKind.Wall, new Vector2(4.0f, 4f), 0f, 1f), out _);
+        map.TryObstacle(-1, new MapObstacle(ObstacleKind.Wall, new Vector2(6.4f, 4f), 0f, 1f), out _);
+
+        var res = VisibilitySearch.Find(map, SearchMethod.AStar);
+        Assert(res.Path.Count == 0, "Completely blocked map must return an empty path.");
+    }
+
+    static void TestQNetwork()
+    {
+        float[] r1 = QNetwork.CreateRandomParameters();
+        float[] r2 = QNetwork.CreateRandomParameters();
+        Assert(DataFiles.ValidNumbers(r1, QNetwork.ParameterCount, 10f), "Random QNetwork params invalid.");
+        Assert(DataFiles.ValidNumbers(r2, QNetwork.ParameterCount, 10f), "Second random QNetwork params invalid.");
+        Assert(!ArraysEqual(r1, r2), "Consecutive random QNetwork calls must produce distinct parameters.");
+
+        float[] recDqn = QNetwork.CreateRecommendedParameters(LearningMethod.Dqn);
+        float[] recRf = QNetwork.CreateRecommendedParameters(LearningMethod.Reinforce);
+        Assert(DataFiles.ValidNumbers(recDqn, QNetwork.ParameterCount, 10f), "Recommended DQN params invalid.");
+        Assert(DataFiles.ValidNumbers(recRf, QNetwork.ParameterCount, 10f), "Recommended REINFORCE params invalid.");
+        Assert(!ArraysEqual(recDqn, recRf), "DQN and REINFORCE recommended params should be distinct.");
+
+        var net = new QNetwork(new System.Random(7), r1);
+        Assert(ArraysEqual(net.Parameters, r1), "QNetwork must copy provided initial parameters verbatim.");
+
+        var state = new float[QNetwork.Input];
+        for (int i = 0; i < state.Length; i++) state[i] = 0.25f * ((i % 3) - 1);
+        float[] output = net.Predict(state);
+        Assert(output.Length == QNetwork.Output, "QNetwork output size mismatch.");
+        foreach (float v in output) Assert(DataFiles.Finite(v), "QNetwork Predict produced non-finite value.");
+
+        var outGrad = new float[QNetwork.Output];
+        outGrad[0] = 0.5f;
+        outGrad[1] = -0.25f;
+        var grad = new float[QNetwork.ParameterCount];
+        net.AccumulateGradient(state, outGrad, grad);
+        foreach (float g in grad) Assert(DataFiles.Finite(g), "QNetwork gradient contains non-finite value.");
+
+        net.ApplyGradient(grad, 0.01f, 1);
+        Assert(DataFiles.ValidNumbers(net.Parameters, QNetwork.ParameterCount, 100f),
+            "QNetwork parameters became non-finite after ApplyGradient.");
+    }
+
+    static void TestLearningPolicies()
+    {
+        var map = new ContinuousMap(8, 8);
+        foreach (LearningMethod method in Enum.GetValues(typeof(LearningMethod)))
+        {
+            var settings = LearningSettings.Recommended(method);
+            float[] expectedInit = method == LearningMethod.QLearning ? null : QNetwork.CreateRandomParameters();
+            settings.InitialParameters = expectedInit;
+
+            var policy = LearningPolicy.Create(method, settings, map, new System.Random(42 + (int)method));
+            if (expectedInit != null)
+            {
+                Assert(policy.Network != null, $"{method} must expose a QNetwork.");
+                Assert(ArraysEqual(policy.Network.Parameters, expectedInit),
+                    $"{method} must initialize network with exact InitialParameters.");
+            }
+
+            Vector2 pos = map.Start;
+            var obs = map.Observe(pos, false, policy.Network != null);
+            for (int step = 0; step < 40; step++)
+            {
+                var action = policy.Choose(obs, true);
+                bool moved = map.Step(pos, action.Angle, out var next, out bool reached);
+                float reward = moved ? (reached ? settings.GoalReward : settings.MoveReward) : settings.CollisionPenalty;
+                var nextObs = moved ? map.Observe(next, false, policy.Network != null) : obs;
+                bool done = reached || step == 39;
+                policy.Observe(obs, action, reward, nextObs, done);
+                pos = next;
+                obs = nextObs;
+                if (done)
+                {
+                    policy.EndEpisode();
+                    pos = map.Start;
+                    obs = map.Observe(pos, false, policy.Network != null);
+                }
+            }
+
+            var captured = NavigationModel.Capture(policy, method, map, settings.MaxSteps);
+            captured.Validate();
+            Assert(policy.Network == null || DataFiles.ValidNumbers(policy.Network.Parameters, QNetwork.ParameterCount, 1000f),
+                $"{method} network parameters invalid after training steps.");
+        }
+    }
+
+    static void TestMotorPolicyAndOptimizer()
+    {
+        float[] m1 = MotorPolicy.CreateRandomParameters();
+        float[] m2 = MotorPolicy.CreateRandomParameters();
+        Assert(DataFiles.ValidNumbers(m1, MotorPolicy.Parameters, 10f), "Random MotorPolicy params invalid.");
+        Assert(!ArraysEqual(m1, m2), "Consecutive random MotorPolicy calls must be distinct.");
+
+        float[] recWalkTech = MotorPolicy.CreateRecommendedParameters(MotorTask.Walk, CharacterKind.Technyong);
+        float[] recJumpHuman = MotorPolicy.CreateRecommendedParameters(MotorTask.Jump, CharacterKind.Human);
+        Assert(DataFiles.ValidNumbers(recWalkTech, MotorPolicy.Parameters, 10f), "Recommended Walk Technyong params invalid.");
+        Assert(DataFiles.ValidNumbers(recJumpHuman, MotorPolicy.Parameters, 10f), "Recommended Jump Human params invalid.");
+        Assert(!ArraysEqual(recWalkTech, recJumpHuman), "Task/character recommended motor params should differ.");
+
+        var settings = MotorSettings.Recommended(MotorTask.Walk, CharacterKind.Technyong);
+        settings.initial = recWalkTech;
+        settings.manual = true;
+        var opt = new MotorOptimizer(settings);
+        Assert(ArraysEqual(opt.InitialCenter, recWalkTech), "MotorOptimizer must preserve exact InitialCenter.");
+
+        float[] c1 = opt.Candidate();
+        Assert(DataFiles.ValidNumbers(c1, MotorPolicy.Parameters, 10f), "Candidate +noise invalid.");
+        opt.Observe(12.5f);
+        float[] c2 = opt.Candidate();
+        Assert(DataFiles.ValidNumbers(c2, MotorPolicy.Parameters, 10f), "Candidate -noise invalid.");
+        opt.Observe(8.0f);
+        Assert(opt.Pairs == 1, "Optimizer must complete 1 pair after 2 observations.");
+
+        var model = opt.Model(MotorTask.Walk, CharacterKind.Technyong);
+        Assert(model.Compatible(MotorTask.Walk, CharacterKind.Technyong), "Generated MotorModel must be compatible.");
+        Assert(!model.Compatible(MotorTask.Jump, CharacterKind.Technyong), "MotorModel must reject mismatched task.");
+        Assert(!model.Compatible(MotorTask.Walk, CharacterKind.Human), "MotorModel must reject mismatched character.");
+    }
+
+    static void TestDataFilesAndSerialization()
+    {
+        Assert(DataFiles.ValidNumbers(new[] { 0f, -10f, 10f }, 3, 10f), "Boundary finite values must pass.");
+        Assert(!DataFiles.ValidNumbers(new[] { 0f, float.NaN, 1f }, 3, 10f), "NaN must fail ValidNumbers.");
+        Assert(!DataFiles.ValidNumbers(new[] { 0f, 10.1f, 1f }, 3, 10f), "Out-of-range must fail ValidNumbers.");
+        Assert(!DataFiles.ValidNumbers(new[] { 0f, 1f }, 3, 10f), "Wrong length must fail ValidNumbers.");
+
+        // MapData JSON 왕복
+        var originalMap = RunningCourse.CreateMap(0);
+        string mapJson = JsonUtility.ToJson(MapData.Capture(originalMap));
+        var restoredMap = JsonUtility.FromJson<MapData>(mapJson).Restore();
+        Assert(restoredMap.MapKey() == originalMap.MapKey(), "MapData JSON round-trip must preserve MapKey.");
+        Assert(restoredMap.Obstacles.Count == originalMap.Obstacles.Count, "Obstacle count mismatch after Restore.");
+
+        // NavigationModel JSON 왕복 + 손상 데이터 거부
+        var dqnSettings = LearningSettings.Recommended(LearningMethod.Dqn);
+        var dqn = LearningPolicy.Create(LearningMethod.Dqn, dqnSettings, originalMap, new System.Random(99));
+        var navModel = NavigationModel.Capture(dqn, LearningMethod.Dqn, originalMap, dqnSettings.MaxSteps);
+        string navJson = JsonUtility.ToJson(navModel);
+        var restoredNav = JsonUtility.FromJson<NavigationModel>(navJson);
+        restoredNav.Validate();
+        var restoredPolicy = restoredNav.CreatePolicy(originalMap);
+        Assert(restoredPolicy.Network != null && ArraysEqual(restoredPolicy.Network.Parameters, navModel.parameters),
+            "Restored NavigationModel policy parameters mismatch.");
+
+        restoredNav.version = 999;
+        bool threw = false;
+        try { restoredNav.Validate(); }
+        catch (InvalidDataException) { threw = true; }
+        Assert(threw, "Invalid NavigationModel version must throw InvalidDataException.");
+    }
+
+    static bool ArraysEqual(float[] a, float[] b, float eps = 1e-6f)
+    {
+        if (a == null || b == null || a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (Mathf.Abs(a[i] - b[i]) > eps) return false;
+        return true;
+    }
+}
