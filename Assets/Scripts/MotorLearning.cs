@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.Text;
 using UnityEngine;
 
 public enum MotorTask { Walk, Jump }
@@ -82,7 +84,68 @@ public sealed class MotorModel
 public sealed class MotorPolicy
 {
     public const int Features = 36, Hidden = 14, Outputs = MotorRig.JointCount + 2;
-    public const int Parameters = Features * Hidden + Hidden + Hidden * Outputs + Outputs;
+    public const int HiddenBias = Features * Hidden;
+    public const int OutputWeights = HiddenBias + Hidden;
+    public const int OutputBias = OutputWeights + Hidden * Outputs;
+    public const int Parameters = OutputBias + Outputs;
+
+    static readonly object RandomLock = new object();
+    static readonly System.Random SharedRandom = new System.Random(Guid.NewGuid().GetHashCode());
+
+    static float NextGaussian(System.Random rng)
+    {
+        double u1 = Math.Max(1e-12, 1.0 - rng.NextDouble());
+        double u2 = rng.NextDouble();
+        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+    }
+
+    public static float[] CreateRandomParameters(System.Random random = null)
+    {
+        var values = new float[Parameters];
+        if (random != null)
+        {
+            for (int i = 0; i < Parameters; i++)
+                values[i] = Mathf.Clamp(NextGaussian(random) * .035f, -10f, 10f);
+            return values;
+        }
+        lock (RandomLock)
+        {
+            for (int i = 0; i < Parameters; i++)
+                values[i] = Mathf.Clamp(NextGaussian(SharedRandom) * .035f, -10f, 10f);
+        }
+        return values;
+    }
+
+    // 캐릭터·과제별 안정적인 물리 잔차 학습 시작을 위한 결정적 추천 초기값(-10~10 범위)
+    public static float[] CreateRecommendedParameters(MotorTask task, CharacterKind character)
+    {
+        int seed = 20260501 + (int)task * 10 + (int)character;
+        var rng = new System.Random(seed);
+        var values = new float[Parameters];
+        for (int i = 0; i < Parameters; i++)
+        {
+            float v = NextGaussian(rng) * .025f;
+            values[i] = Mathf.Clamp(Mathf.Round(v * 10000f) / 10000f, -10f, 10f);
+        }
+        return values;
+    }
+
+    public static string FormatSection(float[] values, int start, int count, string format = "G6")
+    {
+        if (values == null || count <= 0) return "";
+        var sb = new StringBuilder(count * 9);
+        var culture = CultureInfo.InvariantCulture;
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            sb.Append(values[start + i].ToString(format, culture));
+        }
+        return sb.ToString();
+    }
+
+    public static string FormatFlat(float[] values, string format = "0.####") =>
+        values == null ? "" : FormatSection(values, 0, values.Length, format);
+
     readonly float[] state = new float[Features];
     readonly float[] hidden = new float[Hidden];
     readonly float[] rawOut = new float[Outputs];
@@ -302,19 +365,19 @@ public sealed class MotorOptimizer
 {
     const float Sigma = .10f;
     readonly System.Random random = new System.Random();
-    readonly float[] center, noise;
+    readonly float[] initialCenter, center, noise;
     readonly float rate;
     float positiveReturn;
     bool positive = true;
     public int Pairs { get; private set; }
+    public float[] InitialCenter => (float[])initialCenter.Clone();
 
     public MotorOptimizer(MotorSettings settings)
     {
         rate = settings.rate;
-        center = settings.initial != null ? (float[])settings.initial.Clone() : new float[MotorPolicy.Parameters];
+        center = settings.initial != null ? (float[])settings.initial.Clone() : MotorPolicy.CreateRandomParameters();
+        initialCenter = (float[])center.Clone();
         noise = new float[center.Length];
-        if (settings.initial == null)
-            for (int i = 0; i < center.Length; i++) center[i] = Gaussian() * .035f;
     }
 
     float Gaussian() => (float)(Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) *

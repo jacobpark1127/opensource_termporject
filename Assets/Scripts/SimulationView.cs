@@ -28,9 +28,13 @@ public sealed partial class SimulationView
     readonly Text trainingSpeedLabel;
     readonly Button pause, reopenPanel, hudSettingsBtn;
     readonly Button[] settingsTabs, mapTools, obstacleKinds, navigationPlaybackOptions;
-    readonly RectTransform ai, search, epsilon, network, manual, aiResult, weights;
+    readonly RectTransform ai, search, epsilon, network, manual, navRandomGroup, navRandomPreviewBox, aiResult, weights;
     readonly Button[] methods, learning, searches, initialization;
-    readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights;
+    readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights, navRandomToggleBtn;
+    readonly Text navRandomHeader, navRandomInHid, navRandomHidBias, navRandomHidOut, navRandomOutBias;
+    float[] navRandomParameters;
+    int navRandomGeneration;
+    bool navRandomExpanded;
     readonly Dictionary<string, InputField> inputs = new Dictionary<string, InputField>();
     readonly LearningSettings[] navPresets = new LearningSettings[3];
     readonly TooltipController tooltip;
@@ -209,7 +213,26 @@ public sealed partial class SimulationView
 
         network = SectionBlock(ai, "신경망 가중치 초기값",
             titleTooltip: "DQN과 REINFORCE 신경망의 시작 가중치를 무작위로 생성할지, 직접 숫자로 입력할지 결정합니다.");
-        initialization = Choices(network, new[] { "무작위", "직접 입력" }, index => { Manual = index == 1; RefreshSettings(); }, segmented: true);
+        initialization = Choices(network, new[] { "무작위", "직접 입력" }, index =>
+        {
+            if (index == 0)
+            {
+                Manual = false;
+                RegenerateNavRandomParameters(notifyStatus: true);
+            }
+            else
+            {
+                Manual = true;
+            }
+            RefreshSettings();
+        }, segmented: true);
+
+        navRandomGroup = Group(network, "Random initialization");
+        navRandomToggleBtn = MakeButton(navRandomGroup, "설정된 무작위 초기값 보기", ToggleNavRandomPreview, false, 30);
+        Label(navRandomGroup, "'무작위'를 다시 누르면 새 값이 생성되며, 학습 시작 시 이 값이 그대로 적용됩니다.", 11, 0, muted);
+        navRandomPreviewBox = CreateRandomPreviewBox(navRandomGroup, "NavRandomPreviewBox", 168f,
+            out navRandomHeader, out navRandomInHid, out navRandomHidBias, out navRandomHidOut, out navRandomOutBias);
+
         manual = Group(network, "Manual initialization");
         Label(manual, $"{QNetwork.ParameterCount}개 입력 (쉼표·공백·줄바꿈 구분, 각 -10~10)\n입력 가중치 → 은닉 편향 → 출력 가중치 → 출력 편향", 12, 0, muted);
         Parameters = Input(manual, "", "예: 0.12, -0.1, 0, …", 90, true);
@@ -326,6 +349,7 @@ public sealed partial class SimulationView
         BuildTrainingResultModal(root, motor);
         BuildNavigationResultModal(root, app);
         LoadNavPreset(navPresets[(int)Learning]);
+        RegenerateNavRandomParameters(notifyStatus: false);
         RefreshSettings();
         SelectPage(true);
         MapTools(MapTool.Select, ObstacleKind.Wall, null);
@@ -392,6 +416,79 @@ public sealed partial class SimulationView
         Set("decay", p.EpsilonDecay);
     }
 
+    public float[] GetNavigationRandomParametersCopy()
+    {
+        if (navRandomParameters == null || navRandomParameters.Length != QNetwork.ParameterCount)
+            RegenerateNavRandomParameters(notifyStatus: false);
+        return (float[])navRandomParameters.Clone();
+    }
+
+    void RegenerateNavRandomParameters(bool notifyStatus)
+    {
+        navRandomParameters = QNetwork.CreateRandomParameters();
+        navRandomGeneration++;
+        RefreshNavRandomPreview();
+        if (notifyStatus && settingsStatus != null)
+            SettingsStatus($"새로운 무작위 신경망 초기값을 생성했습니다. (#{navRandomGeneration})");
+    }
+
+    void RefreshNavRandomPreview()
+    {
+        if (navRandomParameters == null) return;
+        navRandomHeader.text = $"생성된 무작위 초기값 ({QNetwork.ParameterCount}개 · #{navRandomGeneration})";
+        navRandomInHid.text = QNetwork.FormatSection(navRandomParameters, 0, QNetwork.HiddenBias);
+        navRandomHidBias.text = QNetwork.FormatSection(navRandomParameters, QNetwork.HiddenBias, QNetwork.Hidden);
+        navRandomHidOut.text = QNetwork.FormatSection(navRandomParameters, QNetwork.OutputWeights, QNetwork.Hidden * QNetwork.Output);
+        navRandomOutBias.text = QNetwork.FormatSection(navRandomParameters, QNetwork.OutputBias, QNetwork.Output);
+        if (navRandomExpanded && navRandomPreviewBox.gameObject.activeInHierarchy)
+            RebuildPreviewScroll(navRandomPreviewBox);
+    }
+
+    void ToggleNavRandomPreview()
+    {
+        navRandomExpanded = !navRandomExpanded;
+        navRandomPreviewBox.gameObject.SetActive(navRandomExpanded);
+        Caption(navRandomToggleBtn, navRandomExpanded ? "무작위 초기값 접기" : "설정된 무작위 초기값 보기");
+        if (navRandomExpanded) RebuildPreviewScroll(navRandomPreviewBox);
+        LayoutRebuilder.ForceRebuildLayoutImmediate(algorithmForm);
+    }
+
+    RectTransform CreateRandomPreviewBox(RectTransform parent, string name, float height,
+        out Text header, out Text inHid, out Text hidBias, out Text hidOut, out Text outBias)
+    {
+        var box = RoundedBox(parent, name, UiKit.CardInset);
+        UiKit.AddBorder(box, UiKit.CardBorder);
+        var le = box.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = le.preferredHeight = height;
+        le.flexibleHeight = 0f;
+
+        var content = ScrollContent(box, 2f);
+        Vertical(content, 4);
+        content.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(8, 12, 8, 8);
+
+        header = Label(content, "", 12, 0, ink, TextAnchor.UpperLeft, bold: true);
+        Label(content, "입력→은닉 가중치", 11, 0, ink, TextAnchor.UpperLeft, bold: true);
+        inHid = Label(content, "", 11, 0, muted, TextAnchor.UpperLeft, lineSpacing: 1.2f);
+        Label(content, "은닉 편향", 11, 0, ink, TextAnchor.UpperLeft, bold: true);
+        hidBias = Label(content, "", 11, 0, muted, TextAnchor.UpperLeft, lineSpacing: 1.2f);
+        Label(content, "은닉→출력 가중치", 11, 0, ink, TextAnchor.UpperLeft, bold: true);
+        hidOut = Label(content, "", 11, 0, muted, TextAnchor.UpperLeft, lineSpacing: 1.2f);
+        Label(content, "출력 편향", 11, 0, ink, TextAnchor.UpperLeft, bold: true);
+        outBias = Label(content, "", 11, 0, muted, TextAnchor.UpperLeft, lineSpacing: 1.2f);
+
+        box.gameObject.SetActive(false);
+        return box;
+    }
+
+    static void RebuildPreviewScroll(RectTransform previewBox)
+    {
+        var sr = previewBox.GetComponent<ScrollRect>();
+        if (sr == null || sr.content == null) return;
+        LayoutRebuilder.ForceRebuildLayoutImmediate(sr.content);
+        sr.StopMovement();
+        sr.content.anchoredPosition = Vector2.zero;
+    }
+
     void RefreshSettings()
     {
         Paint(methods, UsesLearning ? 0 : 1);
@@ -403,11 +500,13 @@ public sealed partial class SimulationView
         openModel.gameObject.SetActive(UsesLearning && Learning == LearningMethod.Dqn);
         network.gameObject.SetActive(Learning != LearningMethod.QLearning);
         epsilon.gameObject.SetActive(true);
+        navRandomGroup.gameObject.SetActive(!Manual);
         manual.gameObject.SetActive(Manual);
         algorithmHint.text = Learning == LearningMethod.QLearning
             ? "0.25단위 상태표에 목적지 기준 8방향 가치를 저장하며, 역방향 백업으로 미로를 빠르게 수렴합니다."
             : Learning == LearningMethod.Dqn ? "12→32→8 신경망과 Double DQN·최단 성공 경로 재생으로 8방향 행동 가치를 학습합니다."
             : "크리틱 가치를 8방향 Softmax 정책으로 증류하는 Actor-Critic + Self-Imitation 정책 경사로 학습합니다.";
+        if (algorithmForm != null) LayoutRebuilder.ForceRebuildLayoutImmediate(algorithmForm);
     }
 
     void SelectPage(bool map)

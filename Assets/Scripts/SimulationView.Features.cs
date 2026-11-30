@@ -131,7 +131,8 @@ public sealed partial class SimulationView
 
     RectTransform menu, motorPanel, motorScrollContent,
         motorPractice, motorCourse, motorCourseEditor,
-        motorManual, motorJumpSettings, motorWalkGoal, modal, courseResultModal, trainingResultModal, navigationResultModal;
+        motorManual, motorRandomGroup, motorRandomPreviewBox, motorJumpSettings, motorWalkGoal, modal,
+        courseResultModal, trainingResultModal, navigationResultModal;
     RectTransform courseClassicalGroup, courseRecAiGroup;
     RectTransform courseResCard, courseResReasonBox, trainResCard, navResCard;
     ScrollRect motorScrollRect;
@@ -141,10 +142,15 @@ public sealed partial class SimulationView
     Text courseResTitle, courseResSubtitle, courseResReason, courseResStats;
     Text trainResTitle, trainResBadge, trainResTrainStats, trainResDemoStats, trainResNote;
     Text navResTitle, navResBadge, navResCommonStats, navResDetailHeading, navResDetailStats, navResNote;
+    Text motorRandomHeader, motorRandomInHid, motorRandomHidBias, motorRandomHidOut, motorRandomOutBias;
     Button courseResRetryBtn, courseResSettingsBtn, courseResMenuBtn;
     Button trainResSaveBtn, trainResReplayBtn, trainResCloseBtn, trainResNextBtn;
     Button navResSaveBtn, navResReplayBtn, navResCloseBtn, navResNextBtn;
+    Button motorRandomToggleBtn;
     MotorTask trainingResultTask;
+    float[] motorRandomParameters;
+    int motorRandomGeneration;
+    bool motorRandomExpanded;
 
     Button[] motorReturnButtons, motorInitialization, motorPlaybackOptions;
     Button motorStart, motorDemo, motorCourseStart, motorPause, motorStop, pickGoal;
@@ -281,10 +287,18 @@ public sealed partial class SimulationView
 
         var initBlock = SectionBlock(motorPractice, "신경망 초기값",
             titleTooltip: "물리 잔차 신경망(36→14→10, 668파라미터)의 시작 가중치를 무작위로 초기화할지 직접 입력할지 선택합니다.");
-        motorInitialization = Choices(initBlock, new[] { "무작위", "직접 입력" }, SetMotorInitialization, segmented: true);
+        motorInitialization = Choices(initBlock, new[] { "무작위", "직접 입력" }, OnClickMotorInitialization, segmented: true);
+
+        motorRandomGroup = Group(initBlock, "Motor random parameters");
+        motorRandomToggleBtn = MakeButton(motorRandomGroup, "설정된 무작위 초기값 보기", ToggleMotorRandomPreview, false, 30);
+        Label(motorRandomGroup, "'무작위'를 다시 누르면 새 값이 생성되며, 학습 시작 시 이 값이 그대로 적용됩니다.", 11, 0, muted);
+        motorRandomPreviewBox = CreateRandomPreviewBox(motorRandomGroup, "MotorRandomPreviewBox", 168f,
+            out motorRandomHeader, out motorRandomInHid, out motorRandomHidBias, out motorRandomHidOut, out motorRandomOutBias);
+
         motorManual = Group(initBlock, "Motor initial parameters");
         Label(motorManual, $"{MotorPolicy.Parameters}개 입력 (쉼표·공백 구분, 각 -10~10)\n입력 가중치 → 은닉 편향 → 출력 가중치 → 출력 편향", 12, 0, muted);
         motorParameters = Input(motorManual, "", "소수점은 . 을 사용하세요.", 84, true);
+        RegenerateMotorRandomParameters(notifyStatus: false);
         var storage = Row(initBlock, 6);
         MakeButton(storage, "설정 저장", motor.SaveSettings);
         MakeButton(storage, "설정 불러오기", motor.LoadSettings);
@@ -301,11 +315,14 @@ public sealed partial class SimulationView
         MakeButton(demoBlock, "추천값 불러오기", () =>
         {
             MotorTask kind = previousMotorTask ?? MotorTask.Walk;
-            Confirm("현재 캐릭터에 맞는 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 직접 입력한 초기값은 무작위로 초기화됩니다.",
+            Confirm("현재 캐릭터에 맞는 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 추천 신경망 초기값이 '직접 입력' 칸에 자동 채워집니다.",
                 "적용", "취소", () =>
                 {
-                    ApplyMotorSettings(MotorSettings.Recommended(kind, app.CurrentCharacter));
-                    MotorStatus("현재 캐릭터에 맞는 추천 설정값을 적용했습니다.", "");
+                    var rec = MotorSettings.Recommended(kind, app.CurrentCharacter);
+                    rec.manual = true;
+                    rec.initial = MotorPolicy.CreateRecommendedParameters(kind, app.CurrentCharacter);
+                    ApplyMotorSettings(rec);
+                    MotorStatus("추천 설정값과 추천 초기값을 '직접 입력'에 적용했습니다.", "");
                 });
         });
 
@@ -509,7 +526,7 @@ public sealed partial class SimulationView
             MotorStatus("코스 설정 또는 맵을 확인한 뒤 다시 실행할 수 있습니다.", "");
             SetPanelCollapsed(false);
         }, false, 42);
-        courseResMenuBtn = MakeButton(btns, "기능 선택", () =>
+        courseResMenuBtn = MakeButton(btns, "학습 선택", () =>
         {
             HideCourseResultModal();
             app.OpenMenu();
@@ -917,7 +934,7 @@ public sealed partial class SimulationView
     RectTransform NavigationButtons(RectTransform parent, SimulationApp app)
     {
         var row = Row(parent, 6);
-        MakeButton(row, "기능 선택", app.OpenMenu, false, 30);
+        MakeButton(row, "학습 선택", app.OpenMenu, false, 30);
         MakeButton(row, "시작 화면", app.OpenHome, false, 30);
         return row;
     }
@@ -982,6 +999,10 @@ public sealed partial class SimulationView
         {
             previousMotorTask = kind;
             previousMotorChar = app.CurrentCharacter;
+            motorRandomExpanded = false;
+            if (motorRandomPreviewBox != null) motorRandomPreviewBox.gameObject.SetActive(false);
+            if (motorRandomToggleBtn != null) Caption(motorRandomToggleBtn, "설정된 무작위 초기값 보기");
+            RegenerateMotorRandomParameters(notifyStatus: false);
             ApplyMotorSettings(MotorSettings.Recommended(kind, app.CurrentCharacter));
         }
 
@@ -1013,7 +1034,7 @@ public sealed partial class SimulationView
         foreach (var item in motorReturnButtons)
         {
             var txt = item.GetComponentInChildren<Text>()?.text;
-            if (txt == "기능 선택" || txt == "시작 화면") item.interactable = !busy;
+            if (txt == "학습 선택" || txt == "시작 화면") item.interactable = !busy;
             else item.interactable = true;
         }
         foreach (var tab in courseTabs) tab.interactable = !busy;
@@ -1081,11 +1102,62 @@ public sealed partial class SimulationView
     float ReadFloat(string key) => float.TryParse(Value(key), NumberStyles.Float, Format, out float value) ? value : float.NaN;
     int ReadInt(string key) => int.TryParse(Value(key), NumberStyles.Integer, Format, out int value) ? value : int.MinValue;
 
+    void OnClickMotorInitialization(int index)
+    {
+        if (index == 0)
+            RegenerateMotorRandomParameters(notifyStatus: true);
+        SetMotorInitialization(index);
+    }
+
     void SetMotorInitialization(int index)
     {
         manualMotor = index == 1;
+        if (motorRandomGroup != null) motorRandomGroup.gameObject.SetActive(!manualMotor);
         motorManual.gameObject.SetActive(manualMotor);
         Paint(motorInitialization, index);
+        if (motorScrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
+    }
+
+    public float[] GetMotorRandomParametersCopy()
+    {
+        if (motorRandomParameters == null || motorRandomParameters.Length != MotorPolicy.Parameters)
+            RegenerateMotorRandomParameters(notifyStatus: false);
+        return (float[])motorRandomParameters.Clone();
+    }
+
+    void RegenerateMotorRandomParameters(bool notifyStatus)
+    {
+        SetMotorRandomParameters(MotorPolicy.CreateRandomParameters());
+        if (notifyStatus && motorStatus != null)
+            MotorStatus($"새로운 무작위 신경망 초기값을 생성했습니다. (#{motorRandomGeneration})", "");
+    }
+
+    void SetMotorRandomParameters(float[] values)
+    {
+        motorRandomParameters = values;
+        motorRandomGeneration++;
+        RefreshMotorRandomPreview();
+    }
+
+    void RefreshMotorRandomPreview()
+    {
+        if (motorRandomParameters == null || motorRandomHeader == null) return;
+        motorRandomHeader.text = $"생성된 무작위 초기값 ({MotorPolicy.Parameters}개 · #{motorRandomGeneration})";
+        motorRandomInHid.text = MotorPolicy.FormatSection(motorRandomParameters, 0, MotorPolicy.HiddenBias);
+        motorRandomHidBias.text = MotorPolicy.FormatSection(motorRandomParameters, MotorPolicy.HiddenBias, MotorPolicy.Hidden);
+        motorRandomHidOut.text = MotorPolicy.FormatSection(motorRandomParameters, MotorPolicy.OutputWeights, MotorPolicy.Hidden * MotorPolicy.Outputs);
+        motorRandomOutBias.text = MotorPolicy.FormatSection(motorRandomParameters, MotorPolicy.OutputBias, MotorPolicy.Outputs);
+        if (motorRandomExpanded && motorRandomPreviewBox.gameObject.activeInHierarchy)
+            RebuildPreviewScroll(motorRandomPreviewBox);
+    }
+
+    void ToggleMotorRandomPreview()
+    {
+        motorRandomExpanded = !motorRandomExpanded;
+        motorRandomPreviewBox.gameObject.SetActive(motorRandomExpanded);
+        Caption(motorRandomToggleBtn, motorRandomExpanded ? "무작위 초기값 접기" : "설정된 무작위 초기값 보기");
+        if (motorRandomExpanded) RebuildPreviewScroll(motorRandomPreviewBox);
+        if (motorScrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
     }
 
     public void ApplyMotorSettings(MotorSettings settings)
@@ -1100,8 +1172,20 @@ public sealed partial class SimulationView
         Set("motorEffort", settings.effort);
         Set("motorHeight", settings.height);
         Set("motorLanding", settings.landing);
-        motorParameters.text = settings.initial == null ? "" : string.Join(", ", settings.initial.Select(p => p.ToString("R", Format)));
-        SetMotorInitialization(settings.manual ? 1 : 0);
+        if (settings.manual)
+        {
+            motorParameters.text = settings.initial == null ? "" : MotorPolicy.FormatFlat(settings.initial);
+            SetMotorInitialization(1);
+        }
+        else
+        {
+            if (DataFiles.ValidNumbers(settings.initial, MotorPolicy.Parameters, 10))
+                SetMotorRandomParameters((float[])settings.initial.Clone());
+            else if (motorRandomParameters == null)
+                RegenerateMotorRandomParameters(notifyStatus: false);
+            motorParameters.text = "";
+            SetMotorInitialization(0);
+        }
         SetMotorSpeed(settings.speed);
     }
 
@@ -1127,7 +1211,11 @@ public sealed partial class SimulationView
             MotorStatus("정수: 에피소드 0~100000, 틱 40~2400. 학습률 0.001~1, 배속 0.25~8, 보상 0~100, 감점 -100~0입니다.", "");
             return false;
         }
-        if (!manualMotor) return true;
+        if (!manualMotor)
+        {
+            values.initial = GetMotorRandomParametersCopy();
+            return true;
+        }
 
         string[] parts = motorParameters.text.Split(new[] { ',', ';', ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != MotorPolicy.Parameters)
@@ -1189,8 +1277,12 @@ public sealed partial class SimulationView
         MakeButton(files, "설정 저장", app.SaveNavigationSettings);
         MakeButton(files, "설정 불러오기", app.LoadNavigationSettings);
         MakeButton(panel, "추천값 불러오기", () =>
-            Confirm($"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 신경망 직접 입력값은 무작위로 초기화됩니다.",
-                "적용", "취소", ApplyNavigationRecommendations));
+        {
+            string msg = Learning == LearningMethod.QLearning
+                ? $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경됩니다."
+                : $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 추천 신경망 초기값이 '직접 입력' 칸에 자동 채워집니다.";
+            Confirm(msg, "적용", "취소", ApplyNavigationRecommendations);
+        });
     }
 
     void ApplyNavigationRecommendations()
@@ -1199,11 +1291,20 @@ public sealed partial class SimulationView
         navPresets[(int)Learning] = rec;
         LoadNavPreset(rec);
         Set("speed", 3f);
-        Parameters.text = "";
-        Manual = false;
+        if (Learning != LearningMethod.QLearning)
+        {
+            Parameters.text = QNetwork.FormatFlat(QNetwork.CreateRecommendedParameters(Learning));
+            Manual = true;
+            SettingsStatus($"{LearningNames[(int)Learning]} 추천 설정값과 추천 초기값을 '직접 입력'에 적용했습니다.");
+        }
+        else
+        {
+            Parameters.text = "";
+            Manual = false;
+            SettingsStatus($"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용했습니다.");
+        }
         trainingSlider.value = 72f;
         RefreshSettings();
-        SettingsStatus($"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용했습니다.");
     }
 
     public NavigationPreferences CaptureNavigationSettings() => new NavigationPreferences

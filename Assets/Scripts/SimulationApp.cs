@@ -258,7 +258,12 @@ public sealed partial class SimulationApp : MonoBehaviour
             !TryNumber("minimum", "최소 탐험률", 0f, settings.Epsilon, out settings.MinEpsilon) ||
             !TryNumber("decay", "탐험률 감소율", .000001f, 1f, out settings.EpsilonDecay)) return false;
 
-        if (view.Learning == LearningMethod.QLearning || !view.Manual) return true;
+        if (view.Learning == LearningMethod.QLearning) return true;
+        if (!view.Manual)
+        {
+            settings.InitialParameters = view.GetNavigationRandomParametersCopy();
+            return true;
+        }
         string[] parts = view.Parameters.text.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != QNetwork.ParameterCount)
         {
@@ -780,17 +785,7 @@ public sealed partial class SimulationApp : MonoBehaviour
         view.HistoryControls(historyStart > 0, historyStart + count < rewards.Count, rewards.Count > 0);
     }
 
-    static string ParameterText(string title, float[] values)
-    {
-        if (values == null) return "";
-        return title + "\n입력→은닉 가중치\n" + Values(values, 0, QNetwork.HiddenBias) +
-            "\n은닉 편향\n" + Values(values, QNetwork.HiddenBias, QNetwork.Hidden) +
-            "\n은닉→출력 가중치\n" + Values(values, QNetwork.OutputWeights, QNetwork.Hidden * QNetwork.Output) +
-            "\n출력 편향\n" + Values(values, QNetwork.OutputBias, QNetwork.Output);
-    }
-
-    static string Values(float[] values, int start, int count) =>
-        string.Join(", ", values.Skip(start).Take(count).Select(value => value.ToString("G6", Culture)));
+    static string ParameterText(string title, float[] values) => QNetwork.FormatFull(title, values);
 
     void UpdateControls(bool busy) => view.Controls(view.UsesLearning, view.Learning == LearningMethod.Dqn, busy, ready);
 
