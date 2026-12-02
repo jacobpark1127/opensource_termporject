@@ -142,13 +142,15 @@ public sealed partial class SimulationView
         mapForm = PanelScroll(settings, "Map editor");
         var mapSizeBlock = SectionBlock(mapForm, "맵 크기 및 프리셋", first: true);
         var dimensions = Row(mapSizeBlock, 8);
-        Field(Group(dimensions, "Width"), "width", "가로 (6~32)", "8");
-        Field(Group(dimensions, "Depth"), "depth", "세로 (6~32)", "8");
+        Field(Group(dimensions, "Width"), "width", "가로 (6~32)", "10");
+        Field(Group(dimensions, "Depth"), "depth", "세로 (6~32)", "16");
         MakeButton(mapSizeBlock, "크기 적용 · 빈 맵 만들기", app.ApplyMapSize);
-        Label(mapSizeBlock, "크기 적용과 예시 맵 열기는 현재 편집을 대체합니다.", 12, 0, muted);
-        var examples = Row(mapSizeBlock, 6);
-        MakeButton(examples, "갈림길 미로", app.LoadExampleMaze);
-        MakeButton(examples, "달리기 코스", app.LoadCourseMap);
+        Label(mapSizeBlock, "크기 적용과 프리셋 열기는 현재 편집을 대체합니다.", 12, 0, muted);
+        var coursePresets = Row(mapSizeBlock, 6);
+        MakeButton(coursePresets, "추천 코스 1 (기본)", () => app.LoadRecommendedCoursePreset(0), false, 32, fontSizeOverride: 12);
+        MakeButton(coursePresets, "추천 코스 2 (갈림길)", () => app.LoadRecommendedCoursePreset(1), false, 32, fontSizeOverride: 12);
+        MakeButton(mapSizeBlock, "최종 코스 맵 불러오기", app.LoadCourseMap);
+        MakeButton(mapSizeBlock, "갈림길 미로", app.LoadExampleMaze);
         var maps = Row(mapSizeBlock, 6);
         MakeButton(maps, "맵 저장", app.SaveMap);
         MakeButton(maps, "맵 불러오기", app.LoadMap);
@@ -184,6 +186,9 @@ public sealed partial class SimulationView
             RefreshSettings();
         }, segmented: true);
         algorithmHint = Label(aiChoiceBlock, "", 13, 0, muted);
+        NoticeBanner(aiChoiceBlock, "NavCourseMatchNotice",
+            "최종 장애물 달리기에서 사용자 학습 AI를 사용하려면 길찾기 맵과 최종 코스 맵이 같아야 합니다.",
+            warning: false);
         var learningDisplay = SectionBlock(ai, "학습 과정 표시");
         navigationPlaybackOptions = TrainingPlaybackOptions(learningDisplay, SetNavigationPlayback);
         navigationEarlyStopOptions = EarlyStoppingOptions(learningDisplay,
@@ -954,6 +959,23 @@ public sealed partial class SimulationView
         layout.childForceExpandHeight = false;
         layout.childForceExpandWidth = true;
         layout.childAlignment = centered ? TextAnchor.MiddleCenter : TextAnchor.UpperLeft;
+    }
+
+    RectTransform NoticeBanner(RectTransform parent, string name, string text, bool warning = false)
+    {
+        Color bg = warning ? new Color(.68f, .46f, .14f, .18f) : new Color(.22f, .34f, .52f, .24f);
+        Color border = warning ? new Color(.88f, .64f, .24f, .55f) : new Color(.42f, .64f, .92f, .55f);
+        Color textCol = warning ? new Color(.98f, .86f, .62f) : new Color(.84f, .91f, 1f);
+        var box = RoundedBox(parent, name, bg);
+        UiKit.AddBorder(box, border);
+        var vlg = box.gameObject.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 8, 8);
+        vlg.spacing = 0;
+        vlg.childControlWidth = vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+        Label(box, text, 12, 0, textCol, TextAnchor.UpperLeft, bold: false, lineSpacing: 1.25f);
+        return box;
     }
 
     static RectTransform Group(RectTransform parent, string name)

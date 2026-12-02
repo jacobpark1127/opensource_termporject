@@ -6,6 +6,15 @@ public sealed partial class SimulationApp
 {
     MotorSimulation motor;
     NavigationModel latestNavigation;
+    ContinuousMap latestTrainedNavMap;
+    int latestTrainedNavVersion;
+
+    public bool HasUnsavedNavigationModel =>
+        view != null && view.UsesLearning && ready && !loaded && policy != null && !navModelSaved;
+    public ContinuousMap CurrentNavigationMap => MapData.Capture(Map).Restore();
+    public ContinuousMap LatestTrainedNavigationMap =>
+        latestTrainedNavMap != null ? MapData.Capture(latestTrainedNavMap).Restore() : null;
+    public int LatestTrainedNavigationVersion => latestTrainedNavVersion;
 
     public void OpenHome() => ReturnToHub(0);
     public void OpenCharacterSelect() => ReturnToHub(1);
@@ -76,9 +85,20 @@ public sealed partial class SimulationApp
         else world.CameraControl.Reset();
     }
 
-    public void LoadCourseMap() =>
-        ReplaceMap(RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0)),
-            "달리기 코스의 기본 장애물 맵을 열었습니다. 허들을 포함한 코스 편집은 최종 장애물 달리기에서 할 수 있습니다.");
+    public void LoadRecommendedCoursePreset(int preset) =>
+        ReplaceMap(RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(preset)),
+            preset == 1
+                ? "추천 코스 2(갈림길, 허들 제외)를 길찾기 맵으로 불러왔습니다."
+                : "추천 코스 1(기본, 허들 제외)을 길찾기 맵으로 불러왔습니다.");
+
+    public void LoadCourseMap()
+    {
+        var source = motor != null && motor.CurrentCourseMap != null
+            ? motor.CurrentCourseMap
+            : RunningCourse.CreateMap(0);
+        ReplaceMap(RunningCourse.MapWithoutHurdles(source),
+            "현재 최종 장애물 달리기 코스 맵(허들 제외)을 불러왔습니다. 여기서 학습·저장한 AI를 최종 코스에서 바로 사용할 수 있습니다.");
+    }
 
     public void SaveMap()
     {
@@ -128,6 +148,8 @@ public sealed partial class SimulationApp
     {
         latestNavigation = NavigationModel.Capture(policy, view.Learning, Map, learningSettings.MaxSteps,
             legacyAngles, legacyCardinalOnly);
+        latestTrainedNavMap = MapData.Capture(Map).Restore();
+        latestTrainedNavVersion++;
     }
 
     public bool TryNavigationModel(out NavigationModel model, out string message)

@@ -75,9 +75,12 @@ public sealed partial class SimulationApp : MonoBehaviour
     void Start()
     {
         Application.targetFrameRate = 60;
+        // 길찾기 초기 기본 맵을 최종 장애물 달리기 기본 코스(추천 코스 1, 허들 제외)와 통일한다.
+        mapEditor.Load(RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0)));
         // uGUI 레이아웃을 먼저 준비해 시작 화면이 월드 생성 순서에 의존하지 않게 한다.
         motor = gameObject.AddComponent<MotorSimulation>();
         view = new SimulationView(this, motor);
+        view.SetDimensions(Map.Width, Map.Depth);
         motor.Initialize(this, view, characterPrefab, boardShader);
         world = new GameObject("Pathfinding board").AddComponent<SimulationWorld>();
         world.transform.SetParent(transform, false);

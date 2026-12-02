@@ -239,7 +239,7 @@ public static class RunningCourse
         return pts;
     }
 
-    static List<Vector2> SmoothPolyline(ContinuousMap openMap, List<Vector2> raw)
+    public static List<Vector2> SmoothPolyline(ContinuousMap openMap, List<Vector2> raw)
     {
         if (raw.Count <= 2) return new List<Vector2>(raw);
         var result = new List<Vector2> { raw[0] };

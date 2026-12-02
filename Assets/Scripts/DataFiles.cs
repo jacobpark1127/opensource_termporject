@@ -118,16 +118,29 @@ public sealed class NavigationModel
             throw new InvalidDataException("저장한 학습한 AI 길찾기 모델의 알고리즘·공간·파라미터 형식이 맞지 않습니다.");
     }
 
+    bool MatchesMapKey(ContinuousMap map) =>
+        mapKey == map.MapKey() || mapKey == RunningCourse.MapWithoutHurdles(map).MapKey();
+
+    static ContinuousMap MapForNavigation(ContinuousMap map)
+    {
+        foreach (var obs in map.Obstacles)
+            if (obs.Kind == ObstacleKind.Hurdle)
+                return RunningCourse.MapWithoutHurdles(map);
+        return map;
+    }
+
     public LearningPolicy CreatePolicy(ContinuousMap map)
     {
         Validate();
-        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.FineBinCount))
-            throw new InvalidDataException("Q-learning 좌표표는 학습한 맵에서만 불러올 수 있습니다.");
+        var evalMap = MapForNavigation(map);
+        if (method == LearningMethod.QLearning && (!MatchesMapKey(map) || bins != evalMap.FineBinCount))
+            throw new InvalidDataException(
+                "Q-learning은 학습한 맵과 구조가 같아야 합니다. 길찾기 → 맵 편집에서 '최종 코스 맵 불러오기'로 학습하거나, DQN·REINFORCE 또는 추천 AI를 사용하세요.");
         var settings = new LearningSettings();
         LearningPolicy policy;
         if (method == LearningMethod.QLearning)
         {
-            var table = new TabularPolicy(settings, new System.Random(1), map.FineBinCount);
+            var table = new TabularPolicy(settings, new System.Random(1), evalMap.FineBinCount);
             table.Import(parameters);
             policy = table;
         }
@@ -136,7 +149,7 @@ public sealed class NavigationModel
             settings.InitialParameters = parameters;
             policy = method == LearningMethod.Dqn
                 ? new DqnTrainer(settings, new System.Random(1), legacyAngles, cardinalOnly ? 4 : 8)
-                : LearningPolicy.Create(method, settings, map, new System.Random(1));
+                : LearningPolicy.Create(method, settings, evalMap, new System.Random(1));
         }
 
         return policy;
@@ -145,26 +158,157 @@ public sealed class NavigationModel
     public bool TryRoute(ContinuousMap map, out List<Vector2> route, out string reason)
     {
         Validate();
-        route = new List<Vector2> { map.Start };
-        if (method == LearningMethod.QLearning && (mapKey != map.MapKey() || bins != map.FineBinCount))
+        var evalMap = MapForNavigation(map);
+        route = new List<Vector2> { evalMap.Start };
+        if (method == LearningMethod.QLearning && (!MatchesMapKey(map) || bins != evalMap.FineBinCount))
         {
-            reason = "Q-learning 좌표표는 학습한 맵에서만 사용할 수 있습니다. 길찾기에서 같은 맵을 불러와 학습하세요.";
+            reason = "Q-learning은 학습한 맵과 구조가 같아야 합니다. 길찾기 → 맵 편집에서 '최종 코스 맵 불러오기'로 학습하거나, DQN·REINFORCE 또는 추천 AI를 사용하세요.";
             return false;
         }
 
-        var policy = CreatePolicy(map);
-        var position = map.Start;
-        for (int i = 0; i < maxSteps; i++)
+        var policy = CreatePolicy(evalMap);
+        int actionCount = cardinalOnly ? 4 : ContinuousMap.ActionCount;
+        int stepBudget = Mathf.Max(maxSteps, 160);
+        var recentPositions = new List<Vector2>(stepBudget + 1) { evalMap.Start };
+        var visitCounts = new int[evalMap.BinCount];
+        visitCounts[evalMap.Observe(evalMap.Start, false, false).Bin] = 1;
+        var ranked = new int[actionCount];
+        float[] scoreScratch = policy.Network != null ? new float[actionCount] : null;
+        float[] geodesic = null;
+
+        var position = evalMap.Start;
+        for (int step = 0; step < stepBudget; step++)
         {
-            var action = policy.Choose(map.Observe(position, legacyAngles, policy.Network != null), false);
-            if (!map.Step(position, action.Angle, out position, out bool reached)) continue;
+            var obs = evalMap.Observe(position, legacyAngles, policy.Network != null);
+            if (policy.Network != null)
+            {
+                var predicted = policy.Network.Predict(obs.Features);
+                for (int a = 0; a < actionCount; a++)
+                {
+                    ranked[a] = a;
+                    scoreScratch[a] = predicted[a];
+                }
+                // Q값·정책 점수 내림차순으로 후보 행동 정렬
+                for (int a = 1; a < actionCount; a++)
+                {
+                    int key = ranked[a];
+                    float keyScore = scoreScratch[key];
+                    int j = a - 1;
+                    while (j >= 0 && scoreScratch[ranked[j]] < keyScore)
+                    {
+                        ranked[j + 1] = ranked[j];
+                        j--;
+                    }
+                    ranked[j + 1] = key;
+                }
+            }
+            else
+            {
+                int preferred = Mathf.Clamp(policy.Choose(obs, false).Choice, 0, actionCount - 1);
+                ranked[0] = preferred;
+                int cursor = 1;
+                for (int a = 0; a < actionCount; a++)
+                    if (a != preferred) ranked[cursor++] = a;
+            }
+
+            bool chosen = false;
+            bool chosenReached = false;
+            Vector2 chosenNext = position;
+            int chosenBin = -1;
+
+            // 1단계: 정책 점수 순으로 막히지 않고 직전 2~4스텝 왕복 및 재방문이 아닌 유효 행동 선택
+            for (int r = 0; r < actionCount; r++)
+            {
+                int a = ranked[r];
+                float angle = legacyAngles ? ContinuousMap.LegacyAngle(a) : ContinuousMap.RelativeAngle(obs.Bearing, a);
+                if (!evalMap.Step(position, angle, out var cand, out bool candReached)) continue;
+                int candBin = evalMap.Observe(cand, false, false).Bin;
+                if (candReached)
+                {
+                    chosen = true;
+                    chosenReached = true;
+                    chosenNext = cand;
+                    chosenBin = candBin;
+                    break;
+                }
+                if (!IsRecentBacktrack(recentPositions, cand) && visitCounts[candBin] == 0)
+                {
+                    chosen = true;
+                    chosenNext = cand;
+                    chosenBin = candBin;
+                    break;
+                }
+            }
+
+            // 2단계: 타 맵 전이 중 장애물/왕복 루프에 걸린 경우 차선 유효 행동으로 탈출
+            if (!chosen)
+            {
+                if (geodesic == null) geodesic = evalMap.GeodesicPotential();
+                int bestRank = int.MaxValue;
+                int bestVisits = int.MaxValue;
+                float bestGeo = float.PositiveInfinity;
+                bool bestAvoidsBacktrack = false;
+
+                for (int r = 0; r < actionCount; r++)
+                {
+                    int a = ranked[r];
+                    float angle = legacyAngles ? ContinuousMap.LegacyAngle(a) : ContinuousMap.RelativeAngle(obs.Bearing, a);
+                    if (!evalMap.Step(position, angle, out var cand, out bool candReached)) continue;
+                    int candBin = evalMap.Observe(cand, false, false).Bin;
+                    if (candReached)
+                    {
+                        chosen = true;
+                        chosenReached = true;
+                        chosenNext = cand;
+                        chosenBin = candBin;
+                        break;
+                    }
+
+                    bool avoidsBacktrack = !IsRecentBacktrack(recentPositions, cand);
+                    int v = visitCounts[candBin];
+                    float g = geodesic[candBin];
+
+                    bool better = !chosen
+                        || (avoidsBacktrack && !bestAvoidsBacktrack)
+                        || (avoidsBacktrack == bestAvoidsBacktrack &&
+                            (v < bestVisits
+                             || (v == bestVisits && g + 1e-3f < bestGeo)
+                             || (v == bestVisits && Mathf.Abs(g - bestGeo) <= 1e-3f && r < bestRank)));
+                    if (better)
+                    {
+                        chosen = true;
+                        chosenNext = cand;
+                        chosenBin = candBin;
+                        bestAvoidsBacktrack = avoidsBacktrack;
+                        bestVisits = v;
+                        bestGeo = g;
+                        bestRank = r;
+                    }
+                }
+            }
+
+            if (!chosen) break;
+            position = chosenNext;
             route.Add(position);
-            if (!reached) continue;
-            if (map.SegmentClear(position, map.Goal)) route.Add(map.Goal);
-            reason = mapKey == map.MapKey() ? "" : "다른 맵에서 학습한 모델을 현재 코스에서 다시 평가했습니다.";
+            recentPositions.Add(position);
+            if (chosenBin >= 0) visitCounts[chosenBin]++;
+
+            if (!chosenReached) continue;
+            if (evalMap.SegmentClear(position, evalMap.Goal) && Vector2.Distance(position, evalMap.Goal) > .05f)
+                route.Add(evalMap.Goal);
+            reason = MatchesMapKey(map) ? "" : "다른 맵에서 학습한 모델을 현재 코스에서 다시 평가했습니다.";
             return true;
         }
         reason = "선택한 학습한 AI 길찾기 모델이 코스 목적지에 도달하는 경로를 만들지 못했습니다.";
+        return false;
+    }
+
+    static bool IsRecentBacktrack(List<Vector2> recent, Vector2 candidate)
+    {
+        int start = Mathf.Max(0, recent.Count - 4);
+        for (int i = start; i < recent.Count; i++)
+            if (Vector2.Distance(recent[i], candidate) < .42f)
+                return true;
         return false;
     }
 }

@@ -49,6 +49,7 @@ public static class CoreUnitTests
             ("MotorPolicyAndOptimizer_InitAndCompatibility", TestMotorPolicyAndOptimizer),
             ("DataFiles_SerializationAndValidation", TestDataFilesAndSerialization),
             ("EarlyStopping_NavigationAndMotorStateTransitions", TestEarlyStoppingAndContinuation),
+            ("LearnedAi_CourseHurdleAndCrossMapTransfer", TestLearnedAiCourseAndTransfer),
         };
 
         passed = 0;
@@ -335,6 +336,114 @@ public static class CoreUnitTests
         motorStop.ResetForContinuation(disableEarlyStop: true);
         Assert(!motorStop.Triggered && !motorStop.Enabled && !motorStop.RecordPair(11, 25f, true),
             "MotorEarlyStopper must not immediately re-trigger after ResetForContinuation.");
+    }
+
+    static NavigationModel TrainQuickNavModel(ContinuousMap map, LearningMethod method, int episodes, int seed)
+    {
+        var settings = LearningSettings.Recommended(method);
+        settings.Episodes = episodes;
+        settings.MaxSteps = 180;
+        var rng = new System.Random(seed);
+        var policy = LearningPolicy.Create(method, settings, map, rng);
+        float[] geo = map.GeodesicPotential();
+        float shapeScale = Mathf.Clamp(settings.GoalReward * .055f, 0f, 1.8f);
+
+        for (int ep = 0; ep < episodes; ep++)
+        {
+            var pos = map.Start;
+            var obs = map.Observe(pos, false, policy.Network != null);
+            var visits = new int[map.BinCount];
+            visits[obs.Bin] = 1;
+            for (int step = 0; step < settings.MaxSteps; step++)
+            {
+                var action = policy.Choose(obs, true);
+                bool moved = map.Step(pos, action.Angle, out var next, out bool reached);
+                float reward = moved ? settings.MoveReward * Vector2.Distance(pos, next)
+                    : settings.MoveReward + settings.CollisionPenalty;
+                if (reached) reward += settings.GoalReward;
+                var nextObs = moved ? map.Observe(next, false, policy.Network != null) : obs;
+                float shaped = reward;
+                if (moved)
+                {
+                    int v = ++visits[nextObs.Bin];
+                    float curD = geo[obs.Bin], nextD = geo[nextObs.Bin];
+                    if (DataFiles.Finite(curD) && DataFiles.Finite(nextD)) shaped += (curD - nextD) * shapeScale;
+                    if (v > 1) shaped -= .18f * Mathf.Min(v - 1, 3);
+                }
+                else
+                {
+                    visits[obs.Bin]++;
+                    if (method == LearningMethod.QLearning) shaped -= .15f;
+                }
+                bool done = reached || step == settings.MaxSteps - 1;
+                policy.Observe(obs, action, shaped, nextObs, done);
+                obs = nextObs;
+                pos = next;
+                if (done) break;
+            }
+            policy.EndEpisode();
+        }
+        return NavigationModel.Capture(policy, method, map, settings.MaxSteps);
+    }
+
+    static void TestLearnedAiCourseAndTransfer()
+    {
+        var course1 = RunningCourse.CreateMap(0);
+        var course2 = RunningCourse.CreateMap(1);
+        var courses = new[] { course1, course2 };
+
+        // 1) 최종 코스 맵(허들 제외)에서 학습한 Q-learning / DQN / REINFORCE -> 추천 코스 1·2 모두 정상 경로+허들 연결
+        for (int c = 0; c < courses.Length; c++)
+        {
+            var course = courses[c];
+            var openMap = RunningCourse.MapWithoutHurdles(course);
+            foreach (LearningMethod method in Enum.GetValues(typeof(LearningMethod)))
+            {
+                int eps = method == LearningMethod.QLearning ? 280 : 120;
+                var model = TrainQuickNavModel(openMap, method, eps, 500 + c * 31 + (int)method * 7);
+
+                // openMap 및 원본 course(허들 포함) 모두 MapKey 호환 + 경로 산출 성공
+                Assert(model.TryRoute(openMap, out var navPath, out string reasonOpen),
+                    $"Course {c + 1} {method} TryRoute(openMap) failed: {reasonOpen}");
+                Assert(model.TryRoute(course, out var navPathDirect, out string reasonDirect),
+                    $"Course {c + 1} {method} TryRoute(course) failed: {reasonDirect}");
+                Assert(string.IsNullOrEmpty(reasonDirect),
+                    $"Same-course {method} should have empty transfer note, got: {reasonDirect}");
+
+                var smoothed = RunningCourse.SmoothPolyline(openMap, navPath);
+                Assert(RunningCourse.WithHurdle(course, smoothed, out var finalRoute, out var crossings, CharacterKind.Technyong),
+                    $"Course {c + 1} {method} WithHurdle failed.");
+                Assert(finalRoute.Count >= 4 && crossings.Count >= 1,
+                    $"Course {c + 1} {method} must produce route with hurdle crossing.");
+            }
+        }
+
+        // 2) 다른 맵(8x8 갈림길 미로)에서 학습한 Q-learning -> 명확한 해결 안내 메시지 반환
+        var otherMap = ContinuousMap.ExampleMaze();
+        var otherQ = TrainQuickNavModel(otherMap, LearningMethod.QLearning, 40, 777);
+        Assert(!otherQ.TryRoute(course1, out _, out string qMismatchMsg),
+            "Q-learning trained on different map must fail on course1.");
+        Assert(qMismatchMsg.Contains("최종 코스 맵 불러오기") && qMismatchMsg.Contains("DQN·REINFORCE"),
+            "Q-learning mismatch message must include actionable guidance: " + qMismatchMsg);
+
+        // 3) 다른 맵(8x8 갈림길 미로)에서 학습한 DQN / REINFORCE -> 왕복 루프 없이 추천 코스 1·2 모두 허들 포함 경로 생성
+        foreach (var method in new[] { LearningMethod.Dqn, LearningMethod.Reinforce })
+        {
+            var crossModel = TrainQuickNavModel(otherMap, method, 40, 888 + (int)method);
+            for (int c = 0; c < courses.Length; c++)
+            {
+                var course = courses[c];
+                var openMap = RunningCourse.MapWithoutHurdles(course);
+                Assert(crossModel.TryRoute(openMap, out var navPath, out string note),
+                    $"Cross-map {method} failed on Course {c + 1}: {note}");
+                Assert(!string.IsNullOrEmpty(note), "Cross-map transfer should report transfer note.");
+                var smoothed = RunningCourse.SmoothPolyline(openMap, navPath);
+                Assert(RunningCourse.WithHurdle(course, smoothed, out var finalRoute, out var crossings, CharacterKind.Technyong),
+                    $"Cross-map {method} WithHurdle failed on Course {c + 1}.");
+                Assert(finalRoute.Count >= 4 && crossings.Count >= 1,
+                    $"Cross-map {method} must cross hurdle on Course {c + 1}.");
+            }
+        }
     }
 
     static bool ArraysEqual(float[] a, float[] b, float eps = 1e-6f)

@@ -60,6 +60,9 @@ public sealed class MotorSimulation : MonoBehaviour
     bool TrainingComplete => motorEarlyStopped || (settings.episodes > 0 && episodes >= settings.episodes);
     MotorStage TrainingStage => fullTrainingPlayback ? stage : bgStage;
 
+    public const string CourseEditAiWarning =
+        "최종 코스 맵을 수정하면 기존에 학습한 AI 길찾기 모델은 다시 학습해야 할 수 있습니다.";
+
     // 학습 완료 결과 팝업(저장 / 다시 시연 / 이어서 더 학습)용 최근 학습 모델 상태
     MotorModel lastTrainedModel;
     MotorTask lastTrainedTask;
@@ -68,8 +71,12 @@ public sealed class MotorSimulation : MonoBehaviour
     int lastTrainedEpisodes, lastTrainedTargetEpisodes, lastTrainedSuccesses, lastTrainedPairs, lastTrainedSteps;
     bool lastTrainedSaved, lastTrainedEarlyStopped, replayingTrainedResult;
     string lastTrainedEarlyStopReason = "";
+    bool courseMapEditedByUser;
+    int appliedTrainedNavVersion;
 
     public bool Active => visible;
+    public ContinuousMap CurrentCourseMap => courseEditor.Map;
+    public bool HasUnsavedTrainedModel => lastTrainedModel != null && !lastTrainedSaved;
     public int BgEpisodes => episodes;
     public int PreviewShownCount => previewShown;
     public int MaxPreviewCount => maxPreviews;
@@ -92,8 +99,25 @@ public sealed class MotorSimulation : MonoBehaviour
         visible = true;
         isCourseMode = course;
         task = selected;
+        string openStatus = null;
         if (course)
         {
+            if (app != null && app.LatestTrainedNavigationVersion > appliedTrainedNavVersion &&
+                app.LatestTrainedNavigationMap != null)
+            {
+                if (!courseMapEditedByUser)
+                {
+                    var synced = ResolveCourseForTrainedMap(app.LatestTrainedNavigationMap, out openStatus);
+                    courseEditor.Load(synced);
+                    appliedTrainedNavVersion = app.LatestTrainedNavigationVersion;
+                }
+                else
+                {
+                    appliedTrainedNavVersion = app.LatestTrainedNavigationVersion;
+                    openStatus = "직접 수정한 최종 코스 맵을 유지했습니다. 방금 학습한 길찾기 맵을 쓰려면 '코스 맵 편집 → 학습한 길찾기 맵 불러오기'를 누르세요.";
+                }
+            }
+
             var map = courseEditor.Map;
             PrepareCourseStage(map, true);
             stage.Reset(map.Start, Vector2.up);
@@ -109,10 +133,27 @@ public sealed class MotorSimulation : MonoBehaviour
         }
         view.ShowMotor(selected, course);
         view.MotorStatus(course
-            ? "주행 조합이나 코스 맵을 확인한 뒤 실행하세요."
+            ? (openStatus ?? "주행 조합이나 코스 맵을 확인한 뒤 실행하세요.")
             : selected == MotorTask.Walk
                 ? "걷기 목적지와 설정을 확인한 뒤 학습 또는 시연을 실행하세요."
                 : "점프 학습 설정을 확인한 뒤 학습 또는 시연을 실행하세요.", "");
+    }
+
+    static ContinuousMap ResolveCourseForTrainedMap(ContinuousMap trainedNavMap, out string note)
+    {
+        string trainedKey = trainedNavMap.MapKey();
+        if (trainedKey == RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0)).MapKey())
+        {
+            note = "길찾기에서 학습한 '추천 코스 1 (기본)'을 최종 코스로 자동 선택했습니다.";
+            return RunningCourse.CreateMap(0);
+        }
+        if (trainedKey == RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(1)).MapKey())
+        {
+            note = "길찾기에서 학습한 '추천 코스 2 (갈림길)'을 최종 코스로 자동 선택했습니다.";
+            return RunningCourse.CreateMap(1);
+        }
+        note = "길찾기에서 학습한 커스텀 맵을 최종 코스로 반영했습니다. 필요 시 '코스 맵 편집'에서 낮은 허들을 배치할 수 있습니다.";
+        return trainedNavMap;
     }
 
     public void ApplyCharacterKind(CharacterKind kind)
@@ -239,16 +280,31 @@ public sealed class MotorSimulation : MonoBehaviour
     {
         if (run != RunKind.Idle) return;
         if (!view.TryCourseDimensions(out int width, out int depth)) return;
-        ReplaceCourseMap(new ContinuousMap(width, depth), "새 크기의 빈 장애물 코스를 만들었습니다.");
+        courseMapEditedByUser = true;
+        ReplaceCourseMap(new ContinuousMap(width, depth),
+            "새 크기의 빈 장애물 코스를 만들었습니다. " + CourseEditAiWarning);
     }
 
     public void LoadRecommendedCourse(int preset)
     {
         if (run != RunKind.Idle) return;
+        courseMapEditedByUser = true;
         var map = RunningCourse.CreateMap(preset);
-        ReplaceCourseMap(map, preset == 1
-            ? "추천 코스 2(갈림길 허들 코스)를 불러왔습니다. 자유롭게 수정할 수 있습니다."
-            : "추천 코스 1(기본 장애물 코스)을 불러왔습니다. 자유롭게 수정할 수 있습니다.");
+        ReplaceCourseMap(map, (preset == 1
+            ? "추천 코스 2(갈림길 허들 코스)를 불러왔습니다. "
+            : "추천 코스 1(기본 장애물 코스)을 불러왔습니다. ") + CourseEditAiWarning);
+    }
+
+    public void LoadNavigationMap()
+    {
+        if (run != RunKind.Idle || app == null) return;
+        var navMap = app.CurrentNavigationMap;
+        courseMapEditedByUser = true;
+        bool hasHurdle = false;
+        foreach (var obs in navMap.Obstacles)
+            if (obs.Kind == ObstacleKind.Hurdle) { hasHurdle = true; break; }
+        string hurdleHint = hasHurdle ? "" : " 허들이 없으므로 필요 시 '낮은 허들'을 배치하세요.";
+        ReplaceCourseMap(navMap, "길찾기 맵을 최종 코스로 불러왔습니다." + hurdleHint + " " + CourseEditAiWarning);
     }
 
     void ReplaceCourseMap(ContinuousMap map, string status)
@@ -296,8 +352,11 @@ public sealed class MotorSimulation : MonoBehaviour
         try
         {
             var map = DataFiles.Load<MapData>("course-map").Restore();
-            view.Confirm("저장한 코스 맵으로 교체하시겠습니까? 현재 편집 내용은 바뀝니다.", "불러오기", "취소",
-                () => ReplaceCourseMap(map, "저장한 코스 맵을 불러왔습니다. 수정 후 실행할 수 있습니다."));
+            view.Confirm("저장한 코스 맵으로 교체하시겠습니까? 현재 편집 내용은 바뀝니다.", "불러오기", "취소", () =>
+            {
+                courseMapEditedByUser = true;
+                ReplaceCourseMap(map, "저장한 코스 맵을 불러왔습니다. " + CourseEditAiWarning);
+            });
         }
         catch (Exception ex) { view.MotorStatus("코스 맵 불러오기 실패. " + ex.Message, ""); }
     }
@@ -309,9 +368,12 @@ public sealed class MotorSimulation : MonoBehaviour
         view.CourseTools(courseEditor.Tool, courseEditor.Kind, selected < 0 ? (float?)null : map.Obstacles[selected].Scale);
         if (changed)
         {
+            courseMapEditedByUser = true;
             PrepareCourseStage(map, false);
             stage.Reset(map.Start, Vector2.up);
-            message = string.IsNullOrEmpty(message) ? "코스 맵을 수정했습니다. 바로 달리기 실행이 가능합니다." : message;
+            message = string.IsNullOrEmpty(message)
+                ? "코스 맵을 수정했습니다. " + CourseEditAiWarning
+                : message + " " + CourseEditAiWarning;
         }
         else stage?.Highlight(map, selected);
         view.MotorStatus(message, "");
@@ -571,12 +633,14 @@ public sealed class MotorSimulation : MonoBehaviour
                         view.MotorStatus(message, "");
                         return;
                     }
-                    if (!nav.TryRoute(map, out var navPath, out transferNote))
+                    var openMap = RunningCourse.MapWithoutHurdles(map);
+                    if (!nav.TryRoute(openMap, out var navPath, out transferNote))
                     {
                         view.MotorStatus(transferNote, "");
                         return;
                     }
-                    if (!RunningCourse.WithHurdle(map, navPath, out route, out crossings, CurrentChar))
+                    var smoothed = RunningCourse.SmoothPolyline(openMap, navPath);
+                    if (!RunningCourse.WithHurdle(map, smoothed, out route, out crossings, CurrentChar))
                     {
                         view.MotorStatus("학습한 길찾기 경로가 코스의 허들 접근·착지 지점과 안전하게 연결되지 않습니다.", transferNote);
                         return;

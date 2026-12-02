@@ -152,6 +152,7 @@ public sealed partial class SimulationView
     RectTransform menu, motorPanel, motorScrollContent,
         motorPractice, motorCourse, motorCourseEditor,
         motorManual, motorRandomGroup, motorRandomPreviewBox, motorJumpSettings, motorWalkGoal, modal,
+        modalTwoButtons, modalThreeButtons,
         courseResultModal, trainingResultModal, navigationResultModal;
     RectTransform courseClassicalGroup, courseRecAiGroup;
     RectTransform courseResCard, courseResReasonBox, trainResCard, navResCard;
@@ -177,10 +178,11 @@ public sealed partial class SimulationView
     Button[] motorSources, walkSources, jumpSources, navSources, courseMethods, courseRecAiMethods,
         courseTabs, courseTools, courseKinds;
     Text menuCharacterBadge, motorTitle, motorStatus, motorSpeedText,
-        modalMessage, modalAcceptText, modalCancelText;
+        modalMessage, modalAcceptText, modalCancelText,
+        modalThreePrimaryText, modalThreeSecondaryText, modalThreeCancelText;
     Slider motorSpeed;
     InputField motorParameters;
-    Action modalAccept;
+    Action modalAccept, modalSecondary;
     MotorTask? previousMotorTask;
     CharacterKind? previousMotorChar;
     bool manualMotor, isMotorCourse, motorBusy;
@@ -409,10 +411,12 @@ public sealed partial class SimulationView
 
         // ---- 최종 장애물 달리기 전용 코스 맵 편집 ----
         motorCourseEditor = Group(content, "Course map editor");
+        NoticeBanner(motorCourseEditor, "CourseEditAiWarningBanner", MotorSimulation.CourseEditAiWarning, warning: true);
         var cePresetBlock = SectionBlock(motorCourseEditor, "추천 코스 및 크기 설정", first: true);
         var presetRow = Row(cePresetBlock, 6);
         MakeButton(presetRow, "추천 코스 1 (기본)", () => motor.LoadRecommendedCourse(0));
         MakeButton(presetRow, "추천 코스 2 (갈림길)", () => motor.LoadRecommendedCourse(1));
+        MakeButton(cePresetBlock, "학습한 길찾기 맵 불러오기", motor.LoadNavigationMap);
         var cDimRow = Row(cePresetBlock, 8);
         Field(Group(cDimRow, "CourseWidth"), "courseWidth", "가로 (6~32)", "10");
         Field(Group(cDimRow, "CourseDepth"), "courseDepth", "세로 (6~32)", "16");
@@ -495,19 +499,43 @@ public sealed partial class SimulationView
         var card = CenteredCard(modal, "Confirmation", 480, 12, 28, out _);
         modalMessage = Label(card, "", 15, 0, ink, TextAnchor.MiddleCenter, lineSpacing: 1.35f);
         UiKit.AddDivider(card);
-        var buttons = Row(card, 10);
-        modalAcceptText = MakeButton(buttons, "적용", () =>
+
+        modalTwoButtons = Row(card, 10);
+        modalAcceptText = MakeButton(modalTwoButtons, "적용", () =>
         {
             var action = modalAccept;
-            modalAccept = null;
+            modalAccept = modalSecondary = null;
             modal.gameObject.SetActive(false);
             action?.Invoke();
         }, true, 42).GetComponentInChildren<Text>();
-        modalCancelText = MakeButton(buttons, "취소", () =>
+        modalCancelText = MakeButton(modalTwoButtons, "취소", () =>
         {
-            modalAccept = null;
+            modalAccept = modalSecondary = null;
             modal.gameObject.SetActive(false);
         }, false, 42).GetComponentInChildren<Text>();
+
+        modalThreeButtons = Group(card, "ThreeOptionButtons");
+        modalThreePrimaryText = MakeButton(modalThreeButtons, "예 (저장하고 넘어가기)", () =>
+        {
+            var action = modalAccept;
+            modalAccept = modalSecondary = null;
+            modal.gameObject.SetActive(false);
+            action?.Invoke();
+        }, true, 42).GetComponentInChildren<Text>();
+        modalThreeSecondaryText = MakeButton(modalThreeButtons, "아니오 (저장 안 하고 넘어가기)", () =>
+        {
+            var action = modalSecondary;
+            modalAccept = modalSecondary = null;
+            modal.gameObject.SetActive(false);
+            action?.Invoke();
+        }, false, 40).GetComponentInChildren<Text>();
+        modalThreeCancelText = MakeButton(modalThreeButtons, "취소", () =>
+        {
+            modalAccept = modalSecondary = null;
+            modal.gameObject.SetActive(false);
+        }, false, 38).GetComponentInChildren<Text>();
+        modalThreeButtons.gameObject.SetActive(false);
+
         modal.gameObject.SetActive(false);
     }
 
@@ -678,9 +706,30 @@ public sealed partial class SimulationView
         trainResNextBtn = MakeButton(trainResCard, "길찾기 학습 및 알고리즘으로 가기", () =>
         {
             var completedTask = trainingResultTask;
-            HideTrainingResultModal();
-            if (completedTask == MotorTask.Walk) app.OpenNavigation();
-            else app.OpenMotor(MotorTask.Walk, true);
+            Action goNext = () =>
+            {
+                HideTrainingResultModal();
+                if (completedTask == MotorTask.Walk) app.OpenNavigation();
+                else app.OpenMotor(MotorTask.Walk, true);
+            };
+            if (motor.HasUnsavedTrainedModel)
+            {
+                ConfirmThree(
+                    "학습한 모델을 저장하고 넘어갈까요?",
+                    "예 (저장하고 넘어가기)",
+                    "아니오 (저장 안 하고 넘어가기)",
+                    "취소",
+                    onPrimary: () =>
+                    {
+                        motor.SaveLastTrainedModel(out _, out _);
+                        goNext();
+                    },
+                    onSecondary: goNext);
+            }
+            else
+            {
+                goNext();
+            }
         }, true, 44);
 
         trainingResultModal.gameObject.SetActive(false);
@@ -846,8 +895,29 @@ public sealed partial class SimulationView
 
         navResNextBtn = MakeButton(navResCard, "점프 학습으로 가기", () =>
         {
-            HideNavigationResultModal();
-            app.OpenMotor(MotorTask.Jump, false);
+            Action goNext = () =>
+            {
+                HideNavigationResultModal();
+                app.OpenMotor(MotorTask.Jump, false);
+            };
+            if (app.HasUnsavedNavigationModel)
+            {
+                ConfirmThree(
+                    "학습한 모델을 저장하고 넘어갈까요?",
+                    "예 (저장하고 넘어가기)",
+                    "아니오 (저장 안 하고 넘어가기)",
+                    "취소",
+                    onPrimary: () =>
+                    {
+                        app.SaveNavigationInline(out _);
+                        goNext();
+                    },
+                    onSecondary: goNext);
+            }
+            else
+            {
+                goNext();
+            }
         }, true, 44);
 
         navigationResultModal.gameObject.SetActive(false);
@@ -992,6 +1062,25 @@ public sealed partial class SimulationView
         modalAcceptText.text = accept;
         modalCancelText.text = cancel;
         modalAccept = action;
+        modalSecondary = null;
+        modalTwoButtons.gameObject.SetActive(true);
+        modalThreeButtons.gameObject.SetActive(false);
+        modal.transform.SetAsLastSibling();
+        OpenCard(modal);
+    }
+
+    public void ConfirmThree(string message, string primary, string secondary, string cancel,
+        Action onPrimary, Action onSecondary)
+    {
+        tooltip?.Hide();
+        modalMessage.text = message;
+        modalThreePrimaryText.text = primary;
+        modalThreeSecondaryText.text = secondary;
+        modalThreeCancelText.text = cancel;
+        modalAccept = onPrimary;
+        modalSecondary = onSecondary;
+        modalTwoButtons.gameObject.SetActive(false);
+        modalThreeButtons.gameObject.SetActive(true);
         modal.transform.SetAsLastSibling();
         OpenCard(modal);
     }
@@ -1086,6 +1175,8 @@ public sealed partial class SimulationView
         motorCourse.gameObject.SetActive(isMotorCourse && !editMap);
         motorCourseEditor.gameObject.SetActive(isMotorCourse && editMap);
         Paint(courseTabs, editMap ? 1 : 0);
+        if (editMap && isMotorCourse)
+            MotorStatus(MotorSimulation.CourseEditAiWarning, "");
         LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
         if (motorScrollRect != null) motorScrollRect.verticalNormalizedPosition = 1f;
     }
