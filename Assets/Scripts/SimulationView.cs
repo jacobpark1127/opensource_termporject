@@ -27,7 +27,7 @@ public sealed partial class SimulationView
     readonly Slider speedSlider, trainingSlider;
     readonly Text trainingSpeedLabel;
     readonly Button pause, reopenPanel, hudSettingsBtn;
-    readonly Button[] settingsTabs, mapTools, obstacleKinds, navigationPlaybackOptions;
+    readonly Button[] settingsTabs, mapTools, obstacleKinds, navigationPlaybackOptions, navigationEarlyStopOptions;
     readonly RectTransform ai, search, epsilon, network, manual, navRandomGroup, navRandomPreviewBox, aiResult, weights;
     readonly Button[] methods, learning, searches, initialization;
     readonly Button stop, demo, saveNavigation, save, load, historyPrev, historyNext, openModel, showWeights, navRandomToggleBtn;
@@ -52,6 +52,7 @@ public sealed partial class SimulationView
     public SearchMethod Search { get; private set; }
     public bool EditingMap { get; private set; } = true;
     public bool NavigationFullPlayback { get; private set; }
+    public bool NavigationEarlyStopping { get; private set; } = true;
     public float TrainingSpeed => trainingSlider.value;
     public bool Manual { get; private set; }
     public float Speed => speedSlider.value;
@@ -185,6 +186,9 @@ public sealed partial class SimulationView
         algorithmHint = Label(aiChoiceBlock, "", 13, 0, muted);
         var learningDisplay = SectionBlock(ai, "학습 과정 표시");
         navigationPlaybackOptions = TrainingPlaybackOptions(learningDisplay, SetNavigationPlayback);
+        navigationEarlyStopOptions = EarlyStoppingOptions(learningDisplay,
+            "최소 25% 이상 학습하고 탐험률이 0.15 이하일 때, 탐욕 평가가 연속 4회 성공하며 최적 경로에 근접하거나 개선이 정체되면 최고 체크포인트를 복원해 조기 종료합니다. 결과창에서 이어서 더 학습할 수 있습니다.",
+            SetNavigationEarlyStopping);
 
         var rewardBlock = SectionBlock(ai, "보상 및 에피소드 설정");
         var rewRow = Row(rewardBlock, 8);
@@ -1110,6 +1114,20 @@ public sealed partial class SimulationView
         Label(parent, "전체 보기는 에피소드 수가 많을수록 시간이 오래 걸릴 수 있습니다.", 12, 0, muted);
         Paint(buttons, 0);
         return buttons;
+    }
+
+    Button[] EarlyStoppingOptions(RectTransform parent, string helpTip, Action<bool> select)
+    {
+        LabelWithHelpRow(parent, "조기 종료 사용", 13, 20, muted, helpTip);
+        var buttons = Choices(parent, new[] { "사용", "끄기" }, index => select(index == 0), segmented: true);
+        Paint(buttons, 0);
+        return buttons;
+    }
+
+    void SetNavigationEarlyStopping(bool enabled)
+    {
+        NavigationEarlyStopping = enabled;
+        Paint(navigationEarlyStopOptions, enabled ? 0 : 1);
     }
 
     void SetNavigationPlayback(bool showAll)

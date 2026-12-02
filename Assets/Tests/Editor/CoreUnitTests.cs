@@ -48,6 +48,7 @@ public static class CoreUnitTests
             ("LearningPolicies_TrainingStepsAndValidation", TestLearningPolicies),
             ("MotorPolicyAndOptimizer_InitAndCompatibility", TestMotorPolicyAndOptimizer),
             ("DataFiles_SerializationAndValidation", TestDataFilesAndSerialization),
+            ("EarlyStopping_NavigationAndMotorStateTransitions", TestEarlyStoppingAndContinuation),
         };
 
         passed = 0;
@@ -269,6 +270,71 @@ public static class CoreUnitTests
         try { restoredNav.Validate(); }
         catch (InvalidDataException) { threw = true; }
         Assert(threw, "Invalid NavigationModel version must throw InvalidDataException.");
+    }
+
+    static void TestEarlyStoppingAndContinuation()
+    {
+        // 1. NavigationEarlyStopper: 최소 에피소드·탐험률 조건 충족 전에는 조기 종료하지 않음
+        var navStop = new NavigationEarlyStopper(enabled: true, targetEpisodes: 400, optimalDistance: 10f);
+        Assert(navStop.MinEpisodes == 100, "MinEpisodes should be 25% of target.");
+        Assert(!navStop.RecordEvaluation(50, 0.05f, true, 10.2f, 12, out bool b0) && b0,
+            "Must not trigger before minEpisodes.");
+        Assert(!navStop.RecordEvaluation(120, 0.25f, true, 10.2f, 12, out _),
+            "Must not trigger while epsilon > 0.15.");
+        Assert(!navStop.RecordEvaluation(140, 0.10f, true, 10.3f, 12, out _),
+            "Must wait until required consecutive successes.");
+        Assert(navStop.RecordEvaluation(160, 0.08f, true, 10.4f, 12, out _),
+            "Must trigger on 4th consecutive near-optimal success with epsilon <= 0.15.");
+        Assert(navStop.Triggered && !string.IsNullOrEmpty(navStop.Reason), "Triggered state and reason must be set.");
+
+        // 이어서 더 학습 초기화: patience/상태 초기화 및 추가 구간 즉시 재종료 방지
+        navStop.ResetForContinuation(disableEarlyStop: true);
+        Assert(!navStop.Triggered && !navStop.Enabled && navStop.ConsecutiveSuccesses == 0,
+            "ResetForContinuation must clear state and disable early stop.");
+        Assert(!navStop.RecordEvaluation(200, 0.05f, true, 10.2f, 12, out _),
+            "Disabled continuation stopper must not re-trigger.");
+
+        // LearningPolicy.EnsureMinimumEpsilon: 가중치 보존 + 탐험률 하한 보정
+        var map = new ContinuousMap(8, 8);
+        var dqnCfg = LearningSettings.Recommended(LearningMethod.Dqn);
+        dqnCfg.Epsilon = 0.02f;
+        var dqn = LearningPolicy.Create(LearningMethod.Dqn, dqnCfg, map, new System.Random(123));
+        float[] beforeWeights = (float[])dqn.Network.Parameters.Clone();
+        dqn.EnsureMinimumEpsilon(0.12f);
+        Assert(Mathf.Abs(dqn.Epsilon - 0.12f) < 1e-5f, "EnsureMinimumEpsilon must raise low epsilon to 0.12.");
+        Assert(ArraysEqual(dqn.Network.Parameters, beforeWeights), "EnsureMinimumEpsilon must preserve weights.");
+
+        // 2. MotorEarlyStopper + MotorOptimizer 최고 성능 파라미터 보존/복원
+        var motorStop = new MotorEarlyStopper(enabled: true, minPairs: 6, requiredSuccessPairs: 4, improvementRatio: 0.015f);
+        Assert(!motorStop.RecordPair(4, 20f, true), "Must not trigger before minPairs.");
+        Assert(!motorStop.RecordPair(5, 20.1f, true), "Still below minPairs.");
+        Assert(!motorStop.RecordPair(6, 15f, false), "Fall/failure must reset streak.");
+        Assert(motorStop.ConsecutiveStableSuccessPairs == 0, "Streak must reset after failure.");
+        Assert(!motorStop.RecordPair(7, 25f, true), "New best resets streak to 1.");
+        Assert(!motorStop.RecordPair(8, 25.1f, true), "Streak 2.");
+        Assert(!motorStop.RecordPair(9, 25.05f, true), "Streak 3.");
+        Assert(motorStop.RecordPair(10, 25.02f, true), "Streak 4 at >= minPairs must trigger early stop.");
+        Assert(motorStop.Triggered, "MotorEarlyStopper Triggered flag must be true.");
+
+        var mCfg = MotorSettings.Recommended(MotorTask.Walk, CharacterKind.Technyong);
+        mCfg.initial = MotorPolicy.CreateRecommendedParameters(MotorTask.Walk, CharacterKind.Technyong);
+        mCfg.manual = true;
+        var opt = new MotorOptimizer(mCfg);
+        opt.Candidate(); opt.Observe(30f);
+        opt.Candidate(); opt.Observe(20f);
+        opt.TrackBest(25f, true);
+        float[] snapshotBest = opt.BestCenter;
+        // 이후 노이즈가 큰 나쁜 갱신이 들어와도 RestoreBestCenter로 최고 파라미터 복원
+        opt.Candidate(); opt.Observe(-50f);
+        opt.Candidate(); opt.Observe(50f);
+        opt.TrackBest(0f, false);
+        opt.RestoreBestCenter();
+        var restoredModel = opt.Model(MotorTask.Walk, CharacterKind.Technyong);
+        Assert(ArraysEqual(restoredModel.weights, snapshotBest), "RestoreBestCenter must restore best weights.");
+
+        motorStop.ResetForContinuation(disableEarlyStop: true);
+        Assert(!motorStop.Triggered && !motorStop.Enabled && !motorStop.RecordPair(11, 25f, true),
+            "MotorEarlyStopper must not immediately re-trigger after ResetForContinuation.");
     }
 
     static bool ArraysEqual(float[] a, float[] b, float eps = 1e-6f)

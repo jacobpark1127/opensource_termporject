@@ -39,7 +39,7 @@
 
 1. **Zero-Setup 내장 강화학습 엔진**: Unity C# 내부에 Q-learning, Double DQN, Actor-Critic REINFORCE와 물리 관절용 쌍대 진화 전략(`paired-es-gait-v3`)을 직접 구현해, Python·PyTorch·외부 서버 설치 없이 누구나 즉시 실행하고 결과를 재현할 수 있습니다.
 2. **단계별 학습에서 통합 완주까지 이어지는 체험 흐름**: `캐릭터 선택 → 걷기 학습 → 길찾기 학습 및 알고리즘 → 점프 학습 → 최종 장애물 달리기`로 이어지는 단일 파이프라인을 제공해, 개별적으로 학습한 보행·도약·길찾기 능력을 하나의 3D 장애물 코스에서 결합해 검증할 수 있습니다.
-3. **고속 백그라운드 학습과 시각화의 동시 달성**: 화면 재생이 끝날 때까지 학습이 멈추는 기존 교육용 시뮬레이터의 답답함과, 학습 과정을 전혀 볼 수 없는 연구용 CLI 툴의 한계를 **표시용 씬 + 헤드리스 물리 씬 동시 실행(최대 10회 스냅샷 + 조기 완료 시 즉시 최종 시연)** 구조로 해결했습니다.
+3. **고속 백그라운드 학습 · 조기 종료 · 이어 학습의 통합**: 표시용 씬 + 헤드리스 물리 씬 동시 실행(최대 10회 스냅샷 + 조기 완료 시 즉시 최종 시연) 위에 **조기 종료(`NavigationEarlyStopper`, `MotorEarlyStopper`)**와 결과 모달의 **이어서 더 학습**을 결합해, 이미 수렴한 학습을 불필요하게 끌지 않으면서도 사용자가 원할 때 기존 가중치·버퍼·누적 기록을 유지한 채 추가 학습을 이어갈 수 있습니다.
 4. **비교 실험에 특화된 사용자 제작 환경**: 추천 코스 1·2를 불러와 바로 실행하거나 장애물·허들을 자유롭게 수정·저장할 수 있고, 동일 맵에서 고전 탐색 4종과 RL 3종의 이동 거리·시간·성공률을 한눈에 비교할 수 있습니다.
 
 ### 2.3 `ReinforcePolicy` 설계 근거: 순수 Monte-Carlo REINFORCE와의 차이
@@ -128,7 +128,7 @@ UI 및 프리셋에서 **REINFORCE**로 제공되는 길찾기 정책([`Reinforc
 
 외부 테스트 프레임워크 의존성 없이 핵심 알고리즘과 데이터 무결성을 빠르게 재검증할 수 있도록 Unity Editor 단위 테스트를 추가했습니다.
 
-- **검증 범위**: `ContinuousMap` 충돌·경로 유효성 및 측지 거리 맵, `VisibilitySearch`(A\*·다익스트라·BFS·DFS) 경로 산출, `QNetwork` 순전파/역전파 유한성 및 랜덤·추천 초기값 규격, `TabularPolicy`·`DqnTrainer`·`ReinforcePolicy` 학습 스텝 및 파라미터 유한성, `MotorPolicy` 랜덤·추천 초기값 및 `MotorOptimizer` 초기 중심 보존, `DataFiles` JSON 직렬화·역직렬화 및 호환성 검증.
+- **검증 범위**: `ContinuousMap` 충돌·경로 유효성 및 측지 거리 맵, `VisibilitySearch`(A\*·다익스트라·BFS·DFS) 경로 산출, `QNetwork` 순전파/역전파 유한성 및 랜덤·추천 초기값 규격, `TabularPolicy`·`DqnTrainer`·`ReinforcePolicy` 학습 스텝 및 파라미터 유한성, `MotorPolicy` 랜덤·추천 초기값 및 `MotorOptimizer` 초기/최고 중심 보존, `DataFiles` JSON 직렬화·역직렬화 및 호환성 검증, **`NavigationEarlyStopper`·`MotorEarlyStopper` 조기 종료 및 이어 학습 상태 전이 검증** (총 8개 단위 테스트 스위트).
 - **실행 방법**:
   - Unity 에디터 상단 메뉴 **Tools → Technyong → Run Core Unit Tests**
   - 배치모드 CLI: `Unity.exe -batchmode -quit -projectPath "<opensource 경로>" -executeMethod CoreUnitTests.RunBatch -logFile test.log`

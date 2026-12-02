@@ -103,6 +103,10 @@ public abstract class LearningPolicy
     public abstract Steering Choose(PolicyState state, bool explore);
     public abstract void Observe(PolicyState state, Steering action, float reward, PolicyState next, bool terminal);
     public virtual void EndEpisode() => Epsilon = Mathf.Max(Settings.MinEpsilon, Epsilon * Settings.EpsilonDecay);
+    public void EnsureMinimumEpsilon(float minimum)
+    {
+        if (Epsilon < minimum) Epsilon = Mathf.Clamp01(minimum);
+    }
 
     public static LearningPolicy Create(LearningMethod method, LearningSettings settings, ContinuousMap map,
         System.Random random = null)
@@ -375,5 +379,107 @@ sealed class ReinforcePolicy : LearningPolicy
         }
         trajectory.Clear();
         base.EndEpisode();
+    }
+}
+
+/// <summary>
+/// 길찾기 AI 학습의 수렴 여부를 탐욕 평가(Evaluate) 기준으로 추적해 조기 종료를 판정한다.
+/// </summary>
+public sealed class NavigationEarlyStopper
+{
+    public const float DefaultEpsilonThreshold = 0.15f;
+    public const float DefaultNearOptimalRatio = 1.08f;
+    public const int DefaultRequiredSuccessStreak = 4;
+    public const int DefaultPatienceEvaluations = 4;
+    const float ImprovementMargin = 0.99f;
+
+    bool enabled;
+    readonly int minEpisodes;
+    readonly float optimalDistance;
+    readonly float epsilonThreshold;
+    readonly float nearOptimalRatio;
+    readonly int requiredSuccessStreak;
+    readonly int patienceEvaluations;
+
+    public bool Enabled => enabled;
+    public int MinEpisodes => minEpisodes;
+    public float BestDistance { get; private set; } = float.PositiveInfinity;
+    public int BestAttempts { get; private set; } = int.MaxValue;
+    public int ConsecutiveSuccesses { get; private set; }
+    public int StaleEvaluations { get; private set; }
+    public bool Triggered { get; private set; }
+    public string Reason { get; private set; } = "";
+
+    public NavigationEarlyStopper(bool enabled, int targetEpisodes, float optimalDistance,
+        float epsilonThreshold = DefaultEpsilonThreshold,
+        float nearOptimalRatio = DefaultNearOptimalRatio,
+        int requiredSuccessStreak = DefaultRequiredSuccessStreak,
+        int patienceEvaluations = DefaultPatienceEvaluations)
+    {
+        this.enabled = enabled;
+        minEpisodes = Mathf.Max(20, Mathf.CeilToInt(targetEpisodes * 0.25f));
+        this.optimalDistance = optimalDistance;
+        this.epsilonThreshold = epsilonThreshold;
+        this.nearOptimalRatio = nearOptimalRatio;
+        this.requiredSuccessStreak = Mathf.Max(1, requiredSuccessStreak);
+        this.patienceEvaluations = Mathf.Max(1, patienceEvaluations);
+    }
+
+    public bool RecordEvaluation(int completedEpisodes, float epsilon, bool reached, float distance, int attempts,
+        out bool isNewBest)
+    {
+        isNewBest = false;
+        if (!reached || !DataFiles.Finite(distance))
+        {
+            ConsecutiveSuccesses = 0;
+            StaleEvaluations = 0;
+            return false;
+        }
+
+        ConsecutiveSuccesses++;
+        bool meaningfulImprovement = float.IsPositiveInfinity(BestDistance) || distance < BestDistance * ImprovementMargin;
+        if (meaningfulImprovement)
+        {
+            BestDistance = distance;
+            BestAttempts = attempts;
+            StaleEvaluations = 0;
+            isNewBest = true;
+        }
+        else
+        {
+            if (distance < BestDistance || (Mathf.Abs(distance - BestDistance) <= 1e-4f && attempts < BestAttempts))
+            {
+                BestDistance = distance;
+                BestAttempts = attempts;
+                isNewBest = true;
+            }
+            StaleEvaluations++;
+        }
+
+        if (!enabled || completedEpisodes < minEpisodes || epsilon > epsilonThreshold)
+            return false;
+
+        if (ConsecutiveSuccesses >= requiredSuccessStreak)
+        {
+            bool nearOptimal = DataFiles.Finite(optimalDistance) && optimalDistance > 0f &&
+                               BestDistance <= optimalDistance * nearOptimalRatio;
+            bool plateaued = StaleEvaluations >= patienceEvaluations;
+            if (nearOptimal || plateaued)
+            {
+                Triggered = true;
+                Reason = nearOptimal ? "최적 경로 근접 수렴" : "성능 개선 정체 수렴";
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void ResetForContinuation(bool disableEarlyStop = true)
+    {
+        ConsecutiveSuccesses = 0;
+        StaleEvaluations = 0;
+        Triggered = false;
+        Reason = "";
+        if (disableEarlyStop) enabled = false;
     }
 }

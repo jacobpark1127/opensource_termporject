@@ -58,8 +58,14 @@ public sealed partial class SimulationApp : MonoBehaviour
     float currentReward;
     string trainingStatus;
     double? trainingSeconds;
+    double navAccumulatedTrainingSeconds;
     Stopwatch trainingClock;
     bool navModelSaved;
+    NavigationEarlyStopper navEarlyStopper;
+    float[] navBestCheckpoint;
+    bool navEarlyStopped;
+    string navEarlyStopReason = "";
+    int navBatchEpisodes;
 
     public CharacterKind CurrentCharacter { get; private set; } = CharacterKind.Technyong;
     public GameObject CharacterPrefab => characterPrefab;
@@ -211,6 +217,16 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (view.UsesLearning)
         {
             learningSettings = next;
+            navBatchEpisodes = next.Episodes;
+            navEarlyStopper = new NavigationEarlyStopper(
+                enabled: view.NavigationEarlyStopping && next.Episodes >= 20,
+                targetEpisodes: next.Episodes,
+                optimalDistance: OptimalVisibilityDistance());
+            navBestCheckpoint = null;
+            navEarlyStopped = false;
+            navEarlyStopReason = "";
+            navAccumulatedTrainingSeconds = 0;
+
             policy = LearningPolicy.Create(view.Learning, next, Map);
             before = Evaluate();
             world.DrawPaths(before.Points, null);
@@ -219,7 +235,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             view.TrainingControls(true, false);
             UpdateTrainingView("학습 중");
             UpdateControls(true);
-            running = StartCoroutine(Train());
+            running = StartCoroutine(Train(1));
         }
         else
         {
@@ -296,7 +312,64 @@ public sealed partial class SimulationApp : MonoBehaviour
         view.RunStatus(paused ? "학습 일시정지" : trainingStatus);
     }
 
-    IEnumerator Train()
+    float OptimalVisibilityDistance()
+    {
+        var found = VisibilitySearch.Find(Map, SearchMethod.AStar);
+        if (found.Path.Count < 2) return float.PositiveInfinity;
+        float dist = 0f;
+        for (int i = 1; i < found.Path.Count; i++)
+            dist += Vector2.Distance(found.Path[i - 1], found.Path[i]);
+        return dist;
+    }
+
+    int NextContinueEpisodes()
+    {
+        if (int.TryParse(view.Value("episodes"), NumberStyles.Integer, Culture, out int configured) &&
+            configured >= 1 && configured <= 100000)
+            return configured;
+        return Mathf.Max(20, navBatchEpisodes > 0 ? navBatchEpisodes : 200);
+    }
+
+    int ComputeNavContinueEpisodes()
+    {
+        if (learningSettings == null) return 0;
+        int completed = rewards.Count;
+        return completed < learningSettings.Episodes
+            ? learningSettings.Episodes - completed
+            : NextContinueEpisodes();
+    }
+
+    public void ContinueTraining()
+    {
+        if (running != null || !view.UsesLearning || loaded || policy == null || learningSettings == null) return;
+        view.HideNavigationResultModal();
+        motor.Close();
+        world.gameObject.SetActive(true);
+
+        int completed = rewards.Count;
+        int additional = ComputeNavContinueEpisodes();
+        if (completed >= learningSettings.Episodes)
+            learningSettings.Episodes = completed + additional;
+
+        // 지역 최적해 탈출을 위해 탐험률을 소폭 보정하고 추가 구간은 조기 종료 없이 끝까지 진행
+        policy.EnsureMinimumEpsilon(0.12f);
+        if (navEarlyStopper == null)
+            navEarlyStopper = new NavigationEarlyStopper(false, learningSettings.Episodes, OptimalVisibilityDistance());
+        navEarlyStopper.ResetForContinuation(disableEarlyStop: true);
+        navEarlyStopped = false;
+        navEarlyStopReason = "";
+        navModelSaved = false;
+
+        view.SetPanelCollapsed(!view.NavigationFullPlayback);
+        isTraining = true;
+        paused = false;
+        view.TrainingControls(true, false);
+        UpdateTrainingView($"이어서 학습 중 (+{additional}회)");
+        UpdateControls(true);
+        running = StartCoroutine(Train(completed + 1));
+    }
+
+    IEnumerator Train(int startEpisode = 1)
     {
         yield return null;
         trainingClock = new Stopwatch();
@@ -306,11 +379,13 @@ public sealed partial class SimulationApp : MonoBehaviour
         float[] geodesic = Map.GeodesicPotential();
         float shapeScale = Mathf.Clamp(learningSettings.GoalReward * .055f, 0f, 1.8f);
         int totalEpisodes = learningSettings.Episodes;
+        int segmentEpisodes = Mathf.Max(1, totalEpisodes - startEpisode + 1);
         bool fullMode = view.NavigationFullPlayback;
-        int maxShown = Mathf.Min(10, totalEpisodes);
-        int displayInterval = totalEpisodes <= 10 ? 1 : Mathf.CeilToInt(totalEpisodes / 8f);
-        float[] bestCheckpoint = null;
-        int bestEvalAttempts = int.MaxValue;
+        int maxShown = Mathf.Min(10, segmentEpisodes);
+        int displayInterval = segmentEpisodes <= 10 ? 1 : Mathf.CeilToInt(segmentEpisodes / 8f);
+        int evalInterval = Mathf.Clamp(totalEpisodes / 30, 10, 25);
+        if (navEarlyStopper == null)
+            navEarlyStopper = new NavigationEarlyStopper(false, totalEpisodes, OptimalVisibilityDistance());
 
         // 비동기 화면 재생 상태 (빠른 재생 시 최대 10회 중간 장면을 재생하는 동안 백그라운드 학습은 멈추지 않는다)
         List<Vector2> animTrace = null, pendingTrace = null;
@@ -366,14 +441,15 @@ public sealed partial class SimulationApp : MonoBehaviour
                 animTrace = null;
         }
 
-        for (int episode = 1; episode <= totalEpisodes; episode++)
+        for (int episode = startEpisode; episode <= totalEpisodes; episode++)
         {
             while (paused) yield return null;
             currentEpisode = episode;
             currentReward = 0f;
             var position = Map.Start;
             var observations = Observe(position);
-            bool isSnapshotEpisode = !fullMode && (episode == 1 || episode % displayInterval == 0 || episode == totalEpisodes);
+            int segStep = episode - startEpisode + 1;
+            bool isSnapshotEpisode = !fullMode && (segStep == 1 || segStep % displayInterval == 0 || episode == totalEpisodes);
             var trace = fullMode || isSnapshotEpisode ? new List<Vector2> { position } : null;
             if (fullMode) lastShownEpisode = episode;
             bool reached = false;
@@ -471,16 +547,30 @@ public sealed partial class SimulationApp : MonoBehaviour
                 if (animTrace == null) AdvanceVisualPlayback(0f);
             }
 
-            if ((reached && bestCheckpoint == null) ||
-                (episode >= totalEpisodes / 2 && (episode % 25 == 0 || episode == totalEpisodes)))
+            bool shouldEval = (reached && navBestCheckpoint == null) ||
+                              (episode >= navEarlyStopper.MinEpisodes && episode % evalInterval == 0) ||
+                              episode == totalEpisodes;
+            if (shouldEval)
             {
                 var probe = Evaluate();
-                if (probe.Reached && probe.Attempts <= bestEvalAttempts)
+                bool stopNow = navEarlyStopper.RecordEvaluation(episode, policy.Epsilon, probe.Reached, probe.Distance,
+                    probe.Attempts, out bool isNewBest);
+                if (probe.Reached && (isNewBest || navBestCheckpoint == null))
                 {
-                    bestEvalAttempts = probe.Attempts;
-                    bestCheckpoint = policy.Network != null
+                    navBestCheckpoint = policy.Network != null
                         ? (float[])policy.Network.Parameters.Clone()
                         : (policy as TabularPolicy)?.Export();
+                }
+                if (stopNow)
+                {
+                    navEarlyStopped = true;
+                    navEarlyStopReason = navEarlyStopper.Reason;
+                    if (navBestCheckpoint != null)
+                    {
+                        if (policy.Network != null) policy.Network.SetParameters(navBestCheckpoint);
+                        else (policy as TabularPolicy)?.Import(navBestCheckpoint);
+                    }
+                    break;
                 }
             }
 
@@ -507,22 +597,25 @@ public sealed partial class SimulationApp : MonoBehaviour
             }
         }
 
-        for (float left = 1.25f; !fullMode && (animTrace != null || pendingTrace != null) && left > 0f;)
+        for (float left = 1.25f; !fullMode && !navEarlyStopped && (animTrace != null || pendingTrace != null) && left > 0f;)
         {
             while (paused) yield return null;
             AdvanceVisualPlayback(Time.unscaledDeltaTime);
-            view.UpdateNavProgress(totalEpisodes, totalEpisodes, animShownCount, maxShown, true);
+            view.UpdateNavProgress(rewards.Count, totalEpisodes, animShownCount, maxShown, true);
             left -= Time.unscaledDeltaTime;
             yield return null;
         }
         animTrace = pendingTrace = null;
-        if (bestCheckpoint != null && !Evaluate().Reached)
+        if (!navEarlyStopped && navBestCheckpoint != null && !Evaluate().Reached)
         {
-            if (policy.Network != null) policy.Network.SetParameters(bestCheckpoint);
-            else (policy as TabularPolicy)?.Import(bestCheckpoint);
+            if (policy.Network != null) policy.Network.SetParameters(navBestCheckpoint);
+            else (policy as TabularPolicy)?.Import(navBestCheckpoint);
         }
-        view.UpdateNavProgress(totalEpisodes, totalEpisodes, animShownCount, maxShown, false);
-        EndTraining("학습 완료 · 최종 모델 시연 시작");
+        view.UpdateNavProgress(rewards.Count, totalEpisodes, animShownCount, maxShown, false);
+        string endMsg = navEarlyStopped
+            ? $"조기 종료 ({rewards.Count}/{totalEpisodes}회 수렴) · 최종 모델 시연 시작"
+            : "학습 완료 · 최종 모델 시연 시작";
+        EndTraining(endMsg);
         yield return PlayPolicy();
     }
 
@@ -551,7 +644,8 @@ public sealed partial class SimulationApp : MonoBehaviour
         if (trainingClock != null)
         {
             trainingClock.Stop();
-            trainingSeconds = trainingClock.Elapsed.TotalSeconds;
+            navAccumulatedTrainingSeconds += trainingClock.Elapsed.TotalSeconds;
+            trainingSeconds = navAccumulatedTrainingSeconds;
             trainingClock = null;
         }
         isTraining = paused = false;
@@ -685,6 +779,8 @@ public sealed partial class SimulationApp : MonoBehaviour
 
         bool isLearningRun = !record.Expanded.HasValue;
         float recentRate = recent.Count > 0 ? (100f * recentGoals / recent.Count) : 0f;
+        bool canContinue = isLearningRun && !loaded && policy != null && learningSettings != null;
+        int continueEp = canContinue ? ComputeNavContinueEpisodes() : 0;
         view.ShowNavigationResultModal(new NavigationResultSummary(
             isLearning: isLearningRun,
             methodName: record.Name,
@@ -702,7 +798,11 @@ public sealed partial class SimulationApp : MonoBehaviour
             searchMilliseconds: record.SearchMilliseconds,
             expandedNodes: record.Expanded,
             canSave: isLearningRun && ready && policy != null,
-            alreadySaved: navModelSaved));
+            alreadySaved: navModelSaved,
+            earlyStopped: navEarlyStopped,
+            earlyStopReason: navEarlyStopReason,
+            canContinue: canContinue,
+            continueEpisodes: continueEp));
     }
 
     string FormatRecord(RunRecord record, string heading)
@@ -834,6 +934,11 @@ public sealed partial class SimulationApp : MonoBehaviour
         ready = loaded = isTraining = paused = legacyCardinalOnly = legacyAngles = navModelSaved = false;
         before = lastRoute = null;
         trainingSeconds = null;
+        navAccumulatedTrainingSeconds = 0;
+        navEarlyStopper = null;
+        navBestCheckpoint = null;
+        navEarlyStopped = false;
+        navEarlyStopReason = "";
         rewards.Clear();
         recent.Clear();
         recentGoals = historyStart = currentEpisode = lastShownEpisode = 0;

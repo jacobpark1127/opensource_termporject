@@ -13,6 +13,7 @@ public sealed class MotorSettings
     public float speed, rate, progress, balance, fall, effort, height, landing;
     public float[] initial;
     public bool manual;
+    public bool earlyStopping = true;
 
     public static MotorSettings Recommended(MotorTask task, CharacterKind character = CharacterKind.Technyong)
     {
@@ -366,18 +367,43 @@ public sealed class MotorOptimizer
     const float Sigma = .10f;
     readonly System.Random random = new System.Random();
     readonly float[] initialCenter, center, noise;
+    float[] bestCenter;
     readonly float rate;
     float positiveReturn;
+    float bestPairReward = float.NegativeInfinity;
+    bool bestPairSucceeded;
     bool positive = true;
     public int Pairs { get; private set; }
     public float[] InitialCenter => (float[])initialCenter.Clone();
+    public float[] BestCenter => bestCenter != null ? (float[])bestCenter.Clone() : (float[])center.Clone();
+    public float BestPairReward => bestPairReward;
 
     public MotorOptimizer(MotorSettings settings)
     {
         rate = settings.rate;
         center = settings.initial != null ? (float[])settings.initial.Clone() : MotorPolicy.CreateRandomParameters();
         initialCenter = (float[])center.Clone();
+        bestCenter = (float[])center.Clone();
         noise = new float[center.Length];
+    }
+
+    public void TrackBest(float pairReward, bool pairSucceededWithoutFall)
+    {
+        if (!DataFiles.Finite(pairReward)) return;
+        bool take = (pairSucceededWithoutFall && !bestPairSucceeded) ||
+                    (pairSucceededWithoutFall == bestPairSucceeded && pairReward > bestPairReward);
+        if (take)
+        {
+            bestPairReward = pairReward;
+            bestPairSucceeded = pairSucceededWithoutFall;
+            bestCenter = (float[])center.Clone();
+        }
+    }
+
+    public void RestoreBestCenter()
+    {
+        if (bestCenter != null)
+            Array.Copy(bestCenter, center, center.Length);
     }
 
     float Gaussian() => (float)(Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) *
@@ -423,4 +449,81 @@ public sealed class MotorOptimizer
         completedPairs = Pairs,
         weights = (float[])center.Clone()
     };
+}
+
+/// <summary>
+/// 걷기·점프 물리 학습(쌍대 ES)의 연속 성공 및 보상 개선 정체를 추적해 조기 종료를 판정한다.
+/// </summary>
+public sealed class MotorEarlyStopper
+{
+    public const int DefaultMinPairs = 6;
+    public const int DefaultRequiredSuccessPairs = 4;
+    public const float DefaultImprovementRatio = 0.015f;
+
+    bool enabled;
+    readonly int minPairs;
+    readonly int requiredSuccessPairs;
+    readonly float improvementRatio;
+
+    public bool Enabled => enabled;
+    public float BestReward { get; private set; } = float.NegativeInfinity;
+    public int ConsecutiveStableSuccessPairs { get; private set; }
+    public bool Triggered { get; private set; }
+    public string Reason { get; private set; } = "";
+
+    public MotorEarlyStopper(bool enabled,
+        int minPairs = DefaultMinPairs,
+        int requiredSuccessPairs = DefaultRequiredSuccessPairs,
+        float improvementRatio = DefaultImprovementRatio)
+    {
+        this.enabled = enabled;
+        this.minPairs = Mathf.Max(1, minPairs);
+        this.requiredSuccessPairs = Mathf.Max(1, requiredSuccessPairs);
+        this.improvementRatio = Mathf.Clamp(improvementRatio, 0.001f, 0.5f);
+    }
+
+    public bool RecordPair(int completedPairs, float pairReward, bool pairSuccessWithoutFall)
+    {
+        if (!DataFiles.Finite(pairReward))
+        {
+            ConsecutiveStableSuccessPairs = 0;
+            return false;
+        }
+
+        if (!pairSuccessWithoutFall)
+        {
+            ConsecutiveStableSuccessPairs = 0;
+            return false;
+        }
+
+        float threshold = float.IsNegativeInfinity(BestReward)
+            ? float.NegativeInfinity
+            : BestReward + Mathf.Max(0.25f, Mathf.Abs(BestReward) * improvementRatio);
+
+        if (float.IsNegativeInfinity(BestReward) || pairReward >= threshold)
+        {
+            BestReward = pairReward;
+            ConsecutiveStableSuccessPairs = 1;
+            return false;
+        }
+
+        if (pairReward > BestReward) BestReward = pairReward;
+        ConsecutiveStableSuccessPairs++;
+
+        if (enabled && completedPairs >= minPairs && ConsecutiveStableSuccessPairs >= requiredSuccessPairs)
+        {
+            Triggered = true;
+            Reason = "연속 안정 성공 · 보상 수렴";
+            return true;
+        }
+        return false;
+    }
+
+    public void ResetForContinuation(bool disableEarlyStop = true)
+    {
+        ConsecutiveStableSuccessPairs = 0;
+        Triggered = false;
+        Reason = "";
+        if (disableEarlyStop) enabled = false;
+    }
 }

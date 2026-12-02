@@ -52,16 +52,22 @@ public sealed class MotorSimulation : MonoBehaviour
     bool trainingAirborne, trainingEpisodeActive, fullTrainingPlayback;
     EpisodeRecording recording, pendingPreview, activePreview;
     MotorModel pendingFinalModel;
-    bool TrainingComplete => settings.episodes > 0 && episodes >= settings.episodes;
+    MotorEarlyStopper motorEarlyStopper;
+    bool motorEarlyStopped, pairHasFirst, pairFirstSuccess, pairFirstFell;
+    float pairFirstReward;
+    string motorEarlyStopReason = "";
+    int motorBatchEpisodes;
+    bool TrainingComplete => motorEarlyStopped || (settings.episodes > 0 && episodes >= settings.episodes);
     MotorStage TrainingStage => fullTrainingPlayback ? stage : bgStage;
 
-    // 학습 완료 결과 팝업(저장 / 다시 시연)용 최근 학습 모델 상태
+    // 학습 완료 결과 팝업(저장 / 다시 시연 / 이어서 더 학습)용 최근 학습 모델 상태
     MotorModel lastTrainedModel;
     MotorTask lastTrainedTask;
     CharacterKind lastTrainedChar;
     Vector2 lastTrainedStart, lastTrainedTarget;
-    int lastTrainedEpisodes, lastTrainedSuccesses, lastTrainedPairs, lastTrainedSteps;
-    bool lastTrainedSaved, replayingTrainedResult;
+    int lastTrainedEpisodes, lastTrainedTargetEpisodes, lastTrainedSuccesses, lastTrainedPairs, lastTrainedSteps;
+    bool lastTrainedSaved, lastTrainedEarlyStopped, replayingTrainedResult;
+    string lastTrainedEarlyStopReason = "";
 
     public bool Active => visible;
     public int BgEpisodes => episodes;
@@ -337,6 +343,13 @@ public sealed class MotorSimulation : MonoBehaviour
         if (!fullTrainingPlayback) PrepareBackgroundStage();
         ClearTrainingPlayback();
         optimizer = new MotorOptimizer(settings);
+        motorBatchEpisodes = settings.episodes;
+        motorEarlyStopper = new MotorEarlyStopper(
+            enabled: settings.earlyStopping && (settings.episodes == 0 || settings.episodes >= 12));
+        motorEarlyStopped = false;
+        motorEarlyStopReason = "";
+        pairHasFirst = pairFirstSuccess = pairFirstFell = false;
+        pairFirstReward = 0f;
         episodes = successes = 0;
         previewShown = previewEpisodeIndex = 0;
         maxPreviews = settings.episodes > 0 ? Mathf.Min(10, settings.episodes) : 10;
@@ -346,10 +359,77 @@ public sealed class MotorSimulation : MonoBehaviour
         nextPreviewEpisode = 1;
         pendingFinalModel = null;
         lastTrainedSaved = false;
+        lastTrainedEarlyStopped = false;
+        lastTrainedEarlyStopReason = "";
         replayingTrainedResult = false;
 
         run = RunKind.Training;
         sources = $"Unity 물리 학습 · {(CurrentChar == CharacterKind.Human ? "사람" : "테크뇽")}";
+        view.SetMotorSpeed(settings.speed);
+        view.MotorControls(true, false);
+        view.SetPanelCollapsed(!fullTrainingPlayback);
+
+        ResetTrial(Direction(start, target));
+        BeginTrainingEpisode();
+        UpdateTrainingProgressUi(false);
+        Report(TrainingProgressStatus());
+    }
+
+    int ComputeMotorContinueEpisodes()
+    {
+        if (settings != null && settings.episodes > 0 && episodes < settings.episodes)
+            return settings.episodes - episodes;
+        if (view != null && view.TryReadMotorEpisodes(out int configured) && configured > 0)
+            return configured;
+        return motorBatchEpisodes > 0 ? motorBatchEpisodes : MotorSettings.Recommended(task, CurrentChar).episodes;
+    }
+
+    public void ContinueTraining()
+    {
+        if (run != RunKind.Idle || lastTrainedModel == null || lastTrainedTask != task || lastTrainedChar != CurrentChar)
+            return;
+        view.HideTrainingResultModal();
+        if (settings == null) settings = MotorSettings.Recommended(task, CurrentChar);
+        if (optimizer == null)
+        {
+            var resumeCfg = MotorSettings.Recommended(task, CurrentChar);
+            resumeCfg.rate = settings.rate;
+            resumeCfg.initial = (float[])lastTrainedModel.weights.Clone();
+            resumeCfg.manual = true;
+            optimizer = new MotorOptimizer(resumeCfg);
+        }
+
+        int additional = ComputeMotorContinueEpisodes();
+        if (settings.episodes <= 0 || episodes >= settings.episodes)
+            settings.episodes = episodes + additional;
+
+        motorEarlyStopper?.ResetForContinuation(disableEarlyStop: true);
+        motorEarlyStopped = false;
+        motorEarlyStopReason = "";
+        pairHasFirst = pairFirstSuccess = pairFirstFell = false;
+        pairFirstReward = 0f;
+        lastTrainedEarlyStopped = false;
+        lastTrainedEarlyStopReason = "";
+        lastTrainedSaved = false;
+        replayingTrainedResult = false;
+        pendingFinalModel = null;
+
+        start = lastTrainedStart;
+        target = lastTrainedTarget;
+        PreparePracticeStage();
+        fullTrainingPlayback = view.MotorFullPlayback;
+        if (!fullTrainingPlayback) PrepareBackgroundStage();
+        ClearTrainingPlayback();
+
+        int remaining = Mathf.Max(1, settings.episodes - episodes);
+        previewShown = 0;
+        previewEpisodeIndex = episodes;
+        maxPreviews = Mathf.Min(10, remaining);
+        previewInterval = remaining <= 10 ? 1 : Mathf.CeilToInt(remaining / 9f);
+        nextPreviewEpisode = episodes + 1;
+
+        run = RunKind.Training;
+        sources = $"Unity 물리 이어 학습 · {(CurrentChar == CharacterKind.Human ? "사람" : "테크뇽")}";
         view.SetMotorSpeed(settings.speed);
         view.MotorControls(true, false);
         view.SetPanelCollapsed(!fullTrainingPlayback);
@@ -740,9 +820,12 @@ public sealed class MotorSimulation : MonoBehaviour
             lastTrainedTarget = target;
             lastTrainedSteps = settings.steps;
             lastTrainedEpisodes = episodes;
+            lastTrainedTargetEpisodes = settings != null ? settings.episodes : 0;
             lastTrainedSuccesses = successes;
             lastTrainedPairs = optimizer.Pairs;
             lastTrainedSaved = false;
+            lastTrainedEarlyStopped = motorEarlyStopped;
+            lastTrainedEarlyStopReason = motorEarlyStopReason;
         }
         pendingFinalModel = null;
         replayingTrainedResult = false;
@@ -758,11 +841,14 @@ public sealed class MotorSimulation : MonoBehaviour
 
         if (!showResultModal) return;
 
+        bool canContinue = lastTrainedModel != null && lastTrainedTask == task && lastTrainedChar == ch;
+        int continueEp = canContinue ? ComputeMotorContinueEpisodes() : 0;
         view.ShowTrainingResultModal(new TrainingResultSummary(
             lastTrainedTask,
             demoSuccess,
             string.IsNullOrEmpty(demoOutcome) ? (demoSuccess ? "성공" : "실패") : demoOutcome,
             lastTrainedEpisodes,
+            lastTrainedTargetEpisodes,
             lastTrainedSuccesses,
             lastTrainedPairs,
             lastTrainedChar == CharacterKind.Human ? "사람모델" : "테크뇽",
@@ -773,7 +859,11 @@ public sealed class MotorSimulation : MonoBehaviour
             stage != null && stage.Fell,
             canSave: true,
             alreadySaved: lastTrainedSaved,
-            saveFileName: ModelName(lastTrainedTask, lastTrainedChar)));
+            saveFileName: ModelName(lastTrainedTask, lastTrainedChar),
+            earlyStopped: lastTrainedEarlyStopped,
+            earlyStopReason: lastTrainedEarlyStopReason,
+            canContinue: canContinue,
+            continueEpisodes: continueEp));
     }
 
     public bool SaveLastTrainedModel(out string message, out bool ok)
@@ -1036,6 +1126,26 @@ public sealed class MotorSimulation : MonoBehaviour
         reward = trainingReward;
         episodes++;
         if (epSuccess) successes++;
+        if (!pairHasFirst)
+        {
+            pairHasFirst = true;
+            pairFirstReward = trainingReward;
+            pairFirstSuccess = epSuccess;
+            pairFirstFell = arena.Fell;
+        }
+        else
+        {
+            pairHasFirst = false;
+            float pairScore = 0.5f * (pairFirstReward + trainingReward);
+            bool pairSuccessNoFall = pairFirstSuccess && epSuccess && !pairFirstFell && !arena.Fell;
+            optimizer.TrackBest(pairScore, pairSuccessNoFall);
+            if (motorEarlyStopper != null && motorEarlyStopper.RecordPair(optimizer.Pairs, pairScore, pairSuccessNoFall))
+            {
+                optimizer.RestoreBestCenter();
+                motorEarlyStopped = true;
+                motorEarlyStopReason = motorEarlyStopper.Reason;
+            }
+        }
         trainingEpisodeActive = false;
         if (recording != null)
         {
@@ -1223,7 +1333,12 @@ public sealed class MotorSimulation : MonoBehaviour
         {
             string result = stage.Fell ? "넘어짐" : success ? "성공" : jumpFailed ? "점프 구간 실패" : "시간 초과";
             if (run == RunKind.TrainingFinalDemo)
-                FinishTraining($"학습 완료 ({episodes}회)", showResultModal: true, demoSuccess: !stage.Fell && success, demoOutcome: result);
+            {
+                string doneLabel = motorEarlyStopped
+                    ? $"조기 종료 ({episodes}/{settings.episodes}회 수렴)"
+                    : $"학습 완료 ({episodes}회)";
+                FinishTraining(doneLabel, showResultModal: true, demoSuccess: !stage.Fell && success, demoOutcome: result);
+            }
             else
                 FinishTrial(result, !stage.Fell && success);
         }

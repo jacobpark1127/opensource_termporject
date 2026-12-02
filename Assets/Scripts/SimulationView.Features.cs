@@ -44,6 +44,7 @@ public readonly struct TrainingResultSummary
     public readonly bool DemoSuccess;
     public readonly string DemoOutcome;
     public readonly int CompletedEpisodes;
+    public readonly int TargetEpisodes;
     public readonly int SuccessEpisodes;
     public readonly int PolicyUpdates;
     public readonly string CharacterName;
@@ -55,16 +56,22 @@ public readonly struct TrainingResultSummary
     public readonly bool CanSave;
     public readonly bool AlreadySaved;
     public readonly string SaveFileName;
+    public readonly bool EarlyStopped;
+    public readonly string EarlyStopReason;
+    public readonly bool CanContinue;
+    public readonly int ContinueEpisodes;
 
     public TrainingResultSummary(MotorTask task, bool demoSuccess, string demoOutcome,
-        int completedEpisodes, int successEpisodes, int policyUpdates, string characterName,
+        int completedEpisodes, int targetEpisodes, int successEpisodes, int policyUpdates, string characterName,
         float demoTimeSeconds, float demoDistance, float demoPeakHeight, int demoCollisions,
-        bool demoFell, bool canSave, bool alreadySaved, string saveFileName)
+        bool demoFell, bool canSave, bool alreadySaved, string saveFileName,
+        bool earlyStopped = false, string earlyStopReason = "", bool canContinue = false, int continueEpisodes = 0)
     {
         Task = task;
         DemoSuccess = demoSuccess;
         DemoOutcome = demoOutcome;
         CompletedEpisodes = completedEpisodes;
+        TargetEpisodes = targetEpisodes;
         SuccessEpisodes = successEpisodes;
         PolicyUpdates = policyUpdates;
         CharacterName = characterName;
@@ -76,6 +83,10 @@ public readonly struct TrainingResultSummary
         CanSave = canSave;
         AlreadySaved = alreadySaved;
         SaveFileName = saveFileName;
+        EarlyStopped = earlyStopped;
+        EarlyStopReason = earlyStopReason ?? "";
+        CanContinue = canContinue;
+        ContinueEpisodes = continueEpisodes;
     }
 }
 
@@ -98,11 +109,16 @@ public readonly struct NavigationResultSummary
     public readonly int? ExpandedNodes;
     public readonly bool CanSave;
     public readonly bool AlreadySaved;
+    public readonly bool EarlyStopped;
+    public readonly string EarlyStopReason;
+    public readonly bool CanContinue;
+    public readonly int ContinueEpisodes;
 
     public NavigationResultSummary(bool isLearning, string methodName, bool reached, float distance,
         int moves, double movementSeconds, string motionSummary, int completedEpisodes, int targetEpisodes,
         bool hasSuccessRate, float recentSuccessRate, double? trainingSeconds, bool loadedModel,
-        double? searchMilliseconds, int? expandedNodes, bool canSave, bool alreadySaved)
+        double? searchMilliseconds, int? expandedNodes, bool canSave, bool alreadySaved,
+        bool earlyStopped = false, string earlyStopReason = "", bool canContinue = false, int continueEpisodes = 0)
     {
         IsLearning = isLearning;
         MethodName = methodName;
@@ -121,6 +137,10 @@ public readonly struct NavigationResultSummary
         ExpandedNodes = expandedNodes;
         CanSave = canSave;
         AlreadySaved = alreadySaved;
+        EarlyStopped = earlyStopped;
+        EarlyStopReason = earlyStopReason ?? "";
+        CanContinue = canContinue;
+        ContinueEpisodes = continueEpisodes;
     }
 }
 
@@ -144,15 +164,15 @@ public sealed partial class SimulationView
     Text navResTitle, navResBadge, navResCommonStats, navResDetailHeading, navResDetailStats, navResNote;
     Text motorRandomHeader, motorRandomInHid, motorRandomHidBias, motorRandomHidOut, motorRandomOutBias;
     Button courseResRetryBtn, courseResSettingsBtn, courseResMenuBtn;
-    Button trainResSaveBtn, trainResReplayBtn, trainResCloseBtn, trainResNextBtn;
-    Button navResSaveBtn, navResReplayBtn, navResCloseBtn, navResNextBtn;
+    Button trainResSaveBtn, trainResReplayBtn, trainResCloseBtn, trainResContinueBtn, trainResNextBtn;
+    Button navResSaveBtn, navResReplayBtn, navResCloseBtn, navResContinueBtn, navResNextBtn;
     Button motorRandomToggleBtn;
     MotorTask trainingResultTask;
     float[] motorRandomParameters;
     int motorRandomGeneration;
     bool motorRandomExpanded;
 
-    Button[] motorReturnButtons, motorInitialization, motorPlaybackOptions;
+    Button[] motorReturnButtons, motorInitialization, motorPlaybackOptions, motorEarlyStopOptions;
     Button motorStart, motorDemo, motorCourseStart, motorPause, motorStop, pickGoal;
     Button[] motorSources, walkSources, jumpSources, navSources, courseMethods, courseRecAiMethods,
         courseTabs, courseTools, courseKinds;
@@ -184,6 +204,7 @@ public sealed partial class SimulationView
     public LearningMethod CourseRecommendedAi { get; private set; } = LearningMethod.Dqn;
     public float MotorSpeed => motorSpeed.value;
     public bool MotorFullPlayback { get; private set; }
+    public bool MotorEarlyStopping { get; private set; } = true;
     public int NavigationDrive { get; private set; }
 
     void BuildHub(RectTransform root, SimulationApp app, MotorSimulation motor)
@@ -245,6 +266,9 @@ public sealed partial class SimulationView
         motorPractice = Group(content, "Practice settings");
         var learningDisplay = SectionBlock(motorPractice, "학습 과정 표시", first: true);
         motorPlaybackOptions = TrainingPlaybackOptions(learningDisplay, SetMotorPlayback);
+        motorEarlyStopOptions = EarlyStoppingOptions(learningDisplay,
+            "최소 6쌍(12회) 이상 학습 후 연속 4쌍 동안 넘어짐 없이 목표에 안정 달성하고 보상 개선이 정체되면 최고 성능 파라미터로 조기 종료합니다. 결과창에서 이어서 더 학습할 수 있습니다.",
+            SetMotorEarlyStopping);
 
         motorWalkGoal = SectionBlock(motorPractice, "걷기 목적지 좌표");
         var goalRow = Row(motorWalkGoal, 8);
@@ -645,6 +669,12 @@ public sealed partial class SimulationView
             SetPanelCollapsed(false);
         }, false, 40);
 
+        trainResContinueBtn = MakeButton(trainResCard, "이어서 더 학습", () =>
+        {
+            HideTrainingResultModal();
+            motor.ContinueTraining();
+        }, false, 40, blue: true);
+
         trainResNextBtn = MakeButton(trainResCard, "길찾기 학습 및 알고리즘으로 가기", () =>
         {
             var completedTask = trainingResultTask;
@@ -666,7 +696,7 @@ public sealed partial class SimulationView
 
         bool stopped = summary.DemoOutcome == "중지";
         string taskLabel = summary.Task == MotorTask.Walk ? "걷기" : "점프";
-        trainResTitle.text = $"{taskLabel} 학습 {(stopped ? "중지" : "완료")}";
+        trainResTitle.text = $"{taskLabel} 학습 {(stopped ? "중지" : summary.EarlyStopped ? "조기 종료" : "완료")}";
         trainResTitle.color = ink;
 
         trainResBadgeBg.color = new Color(tone.r, tone.g, tone.b, .20f);
@@ -675,9 +705,16 @@ public sealed partial class SimulationView
         trainResBadge.color = summary.DemoSuccess ? new Color(.56f, .90f, .73f) : new Color(.97f, .78f, .52f);
 
         float rate = summary.CompletedEpisodes > 0 ? (summary.SuccessEpisodes * 100f / summary.CompletedEpisodes) : 0f;
+        string epLine = summary.EarlyStopped
+            ? $"조기 종료 · {summary.CompletedEpisodes} / {summary.TargetEpisodes}회 수렴" +
+              (string.IsNullOrEmpty(summary.EarlyStopReason) ? "" : $" ({summary.EarlyStopReason})")
+            : summary.TargetEpisodes > 0
+                ? $"총 완료 에피소드: {summary.CompletedEpisodes} / {summary.TargetEpisodes}회"
+                : $"총 완료 에피소드: {summary.CompletedEpisodes}회";
         trainResTrainStats.text =
-            $"총 완료 에피소드: {summary.CompletedEpisodes}회    |    학습 중 성공: {summary.SuccessEpisodes}회 ({rate:F0}%)\n" +
-            $"정책 갱신: {summary.PolicyUpdates}회    |    캐릭터 모델: {summary.CharacterName}";
+            $"{epLine}\n" +
+            $"학습 중 성공: {summary.SuccessEpisodes}회 ({rate:F0}%)    |    정책 갱신: {summary.PolicyUpdates}회\n" +
+            $"캐릭터 모델: {summary.CharacterName}";
 
         trainResDemoStats.text =
             $"시연 결과: {summary.DemoOutcome}    |    소요 시간: {summary.DemoTimeSeconds:F2}초\n" +
@@ -707,6 +744,17 @@ public sealed partial class SimulationView
         }
         trainResReplayBtn.interactable = summary.CanSave;
         UiKit.StyleButton(trainResSaveBtn, false);
+
+        trainResContinueBtn.gameObject.SetActive(summary.CanContinue);
+        if (summary.CanContinue)
+        {
+            bool hasRemaining = summary.TargetEpisodes > 0 && summary.CompletedEpisodes < summary.TargetEpisodes;
+            Caption(trainResContinueBtn, hasRemaining
+                ? $"이어서 더 학습 (남은 {summary.ContinueEpisodes}회)"
+                : $"이어서 더 학습 (+{summary.ContinueEpisodes}회)");
+            UiKit.StyleButton(trainResContinueBtn, false, customBase: new Color(.19f, .28f, .42f, 1f));
+        }
+
         Caption(trainResNextBtn, summary.Task == MotorTask.Walk
             ? "길찾기 학습 및 알고리즘으로 가기"
             : "최종 장애물 달리기로 가기");
@@ -790,6 +838,12 @@ public sealed partial class SimulationView
             app.BackToSettings();
         }, false, 40);
 
+        navResContinueBtn = MakeButton(navResCard, "이어서 더 학습", () =>
+        {
+            HideNavigationResultModal();
+            app.ContinueTraining();
+        }, false, 40, blue: true);
+
         navResNextBtn = MakeButton(navResCard, "점프 학습으로 가기", () =>
         {
             HideNavigationResultModal();
@@ -807,7 +861,7 @@ public sealed partial class SimulationView
         navResBorder.color = new Color(tone.r, tone.g, tone.b, .65f);
 
         navResTitle.text = summary.IsLearning
-            ? $"{summary.MethodName} 길찾기 완료"
+            ? (summary.EarlyStopped ? $"{summary.MethodName} 길찾기 조기 종료" : $"{summary.MethodName} 길찾기 완료")
             : $"{summary.MethodName} 탐색 완료";
         navResTitle.color = ink;
 
@@ -829,14 +883,17 @@ public sealed partial class SimulationView
             }
             else
             {
-                string epTxt = summary.TargetEpisodes > 0
-                    ? $"{summary.CompletedEpisodes} / {summary.TargetEpisodes}회"
-                    : $"{summary.CompletedEpisodes}회";
+                string epTxt = summary.EarlyStopped
+                    ? $"조기 종료 · {summary.CompletedEpisodes} / {summary.TargetEpisodes}회 수렴" +
+                      (string.IsNullOrEmpty(summary.EarlyStopReason) ? "" : $" ({summary.EarlyStopReason})")
+                    : summary.TargetEpisodes > 0
+                        ? $"{summary.CompletedEpisodes} / {summary.TargetEpisodes}회"
+                        : $"{summary.CompletedEpisodes}회";
                 string rateTxt = summary.HasSuccessRate ? $"{summary.RecentSuccessRate:F1}%" : "-";
                 string trainTimeTxt = summary.TrainingSeconds.HasValue ? $"{summary.TrainingSeconds.Value:F2}초" : "-";
-                navResDetailStats.text =
-                    $"완료 에피소드: {epTxt}    |    최근 성공률: {rateTxt}\n" +
-                    $"학습 시간: {trainTimeTxt}";
+                navResDetailStats.text = summary.EarlyStopped
+                    ? $"{epTxt}\n최근 성공률: {rateTxt}    |    누적 학습 시간: {trainTimeTxt}"
+                    : $"완료 에피소드: {epTxt}    |    최근 성공률: {rateTxt}\n학습 시간: {trainTimeTxt}";
             }
 
             navResSaveBtn.gameObject.SetActive(true);
@@ -877,6 +934,16 @@ public sealed partial class SimulationView
                 ? "가시성 그래프 탐색으로 계산된 경로 시연이 완료되었습니다."
                 : "현재 맵 배치에서는 출발지에서 목적지까지 통과 가능한 경로가 없습니다.";
             navResNote.color = muted;
+        }
+
+        navResContinueBtn.gameObject.SetActive(summary.CanContinue);
+        if (summary.CanContinue)
+        {
+            bool hasRemaining = summary.TargetEpisodes > 0 && summary.CompletedEpisodes < summary.TargetEpisodes;
+            Caption(navResContinueBtn, hasRemaining
+                ? $"이어서 더 학습 (남은 {summary.ContinueEpisodes}회)"
+                : $"이어서 더 학습 (+{summary.ContinueEpisodes}회)");
+            UiKit.StyleButton(navResContinueBtn, false, customBase: new Color(.19f, .28f, .42f, 1f));
         }
 
         navResReplayBtn.interactable = true;
@@ -1039,6 +1106,8 @@ public sealed partial class SimulationView
         }
         foreach (var tab in courseTabs) tab.interactable = !busy;
         foreach (var option in motorPlaybackOptions) option.interactable = !busy;
+        if (motorEarlyStopOptions != null)
+            foreach (var option in motorEarlyStopOptions) option.interactable = !busy;
         Caption(motorPause, paused ? "재개" : "일시정지");
     }
 
@@ -1054,6 +1123,18 @@ public sealed partial class SimulationView
     {
         MotorFullPlayback = showAll;
         Paint(motorPlaybackOptions, showAll ? 1 : 0);
+    }
+
+    public void SetMotorEarlyStopping(bool enabled)
+    {
+        MotorEarlyStopping = enabled;
+        if (motorEarlyStopOptions != null) Paint(motorEarlyStopOptions, enabled ? 0 : 1);
+    }
+
+    public bool TryReadMotorEpisodes(out int episodes)
+    {
+        episodes = ReadInt("motorEpisodes");
+        return episodes >= 0 && episodes <= 100000;
     }
 
     public Vector2 WalkTarget => new Vector2(ReadFloat("walkX"), ReadFloat("walkZ"));
@@ -1187,6 +1268,7 @@ public sealed partial class SimulationView
             SetMotorInitialization(0);
         }
         SetMotorSpeed(settings.speed);
+        SetMotorEarlyStopping(settings.earlyStopping);
     }
 
     public bool TryMotorDemoSteps(out int steps)
@@ -1204,7 +1286,7 @@ public sealed partial class SimulationView
             episodes = ReadInt("motorEpisodes"), steps = ReadInt("motorSteps"), rate = ReadFloat("motorRate"),
             speed = ReadFloat("motorSpeed"), progress = ReadFloat("motorProgress"), balance = ReadFloat("motorBalance"),
             fall = ReadFloat("motorFall"), effort = ReadFloat("motorEffort"), height = ReadFloat("motorHeight"),
-            landing = ReadFloat("motorLanding"), manual = manualMotor
+            landing = ReadFloat("motorLanding"), manual = manualMotor, earlyStopping = MotorEarlyStopping
         };
         if (!ValidMotorSettings(values, false))
         {
@@ -1251,7 +1333,7 @@ public sealed partial class SimulationView
     public sealed class NavigationPreferences
     {
         public int version = 1;
-        public bool usesLearning, manual, showAllEpisodes;
+        public bool usesLearning, manual, showAllEpisodes, disableEarlyStopping;
         public LearningMethod learning;
         public SearchMethod search;
         public int drive;
@@ -1310,6 +1392,7 @@ public sealed partial class SimulationView
     public NavigationPreferences CaptureNavigationSettings() => new NavigationPreferences
     {
         usesLearning = UsesLearning, manual = Manual, showAllEpisodes = NavigationFullPlayback,
+        disableEarlyStopping = !NavigationEarlyStopping,
         learning = Learning, search = Search, drive = NavigationDrive,
         values = NavigationFields.Select(Value).ToArray(), parameters = Parameters.text
     };
@@ -1338,6 +1421,7 @@ public sealed partial class SimulationView
         Search = data.search;
         NavigationDrive = data.drive;
         SetNavigationPlayback(data.showAllEpisodes);
+        SetNavigationEarlyStopping(!data.disableEarlyStopping);
         for (int i = 0; i < NavigationFields.Length; i++) inputs[NavigationFields[i]].text = data.values[i];
         SaveCurrentNavPreset();
         Parameters.text = data.parameters ?? "";
