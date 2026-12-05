@@ -17,6 +17,7 @@ public sealed partial class SimulationView
     readonly Color accent = UiKit.Accent;
     readonly Font font;
     readonly SimulationApp app;
+    readonly MotorSimulation motor;
     readonly RectTransform root, home, characterSelect, settings, run, mapForm, algorithmForm, cameraToolbar, trainingPanel;
     readonly RectTransform topHud;
     readonly List<(RectTransform frame, RectTransform content, float width)> centeredCards = new();
@@ -63,6 +64,7 @@ public sealed partial class SimulationView
     public SimulationView(SimulationApp app, MotorSimulation motor)
     {
         this.app = app;
+        this.motor = motor;
         for (int i = 0; i < navPresets.Length; i++)
             navPresets[i] = LearningSettings.Recommended((LearningMethod)i);
 
@@ -164,9 +166,16 @@ public sealed partial class SimulationView
         MakeButton(adjustments, "+15°", () => app.RotateObstacle(15));
         MakeButton(adjustments, "삭제", app.DeleteObstacle);
         var scaleRow = Row(mapEditBlock, 8);
-        scaleRow.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.LowerLeft;
-        Field(Group(scaleRow, "Scale"), "scale", "선택한 장애물 배율 (0.5~2)", "1");
-        MakeButton(scaleRow, "배율 적용", app.ResizeObstacle, false, 32);
+        var scaleRowHlg = scaleRow.GetComponent<HorizontalLayoutGroup>();
+        scaleRowHlg.childAlignment = TextAnchor.LowerLeft;
+        scaleRowHlg.childForceExpandWidth = false;
+        var scaleGroup = Group(scaleRow, "Scale");
+        scaleGroup.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        Field(scaleGroup, "scale", "선택한 장애물 배율 (0.5~2)", "1");
+        var scaleApplyBtn = MakeButton(scaleRow, "배율 적용", app.ResizeObstacle, false, 32);
+        var scaleApplyLe = scaleApplyBtn.GetComponent<LayoutElement>();
+        scaleApplyLe.minWidth = scaleApplyLe.preferredWidth = 92f;
+        scaleApplyLe.flexibleWidth = 0f;
         Label(mapEditBlock, "초록 원은 출발지, 주황 깃발은 목적지입니다. 우클릭 드래그로 회전, 좌클릭 드래그로 화면을 이동합니다.", 12, 0, muted);
 
         algorithmForm = PanelScroll(settings, "Algorithm settings");
@@ -292,8 +301,8 @@ public sealed partial class SimulationView
         var actions = Row(aiActionBlock, 6);
         demo = MakeButton(actions, "학습된 AI 시연", app.Demonstrate, true);
         MakeButton(actions, "학습 초기화", app.ResetLearning);
+        saveNavigation = MakeButton(aiActionBlock, "길찾기 AI 저장", app.SaveNavigation);
         var fileActions = Row(aiActionBlock, 6);
-        saveNavigation = MakeButton(fileActions, "길찾기 AI 저장", app.SaveNavigation);
         save = MakeButton(fileActions, "DQN 모델 저장", app.Save);
         load = MakeButton(fileActions, "DQN 모델 불러오기", app.Load);
         var historyActions = Row(aiActionBlock, 6);
@@ -318,10 +327,10 @@ public sealed partial class SimulationView
         topHud.anchorMin = new Vector2(.5f, 1f);
         topHud.anchorMax = new Vector2(.5f, 1f);
         topHud.pivot = new Vector2(.5f, 1f);
-        topHud.anchoredPosition = new Vector2(0f, -12f);
-        topHud.sizeDelta = new Vector2(440f, 50f);
+        topHud.anchoredPosition = new Vector2(0f, -60f);
+        topHud.sizeDelta = new Vector2(440f, 48f);
         var hudPad = topHud.gameObject.AddComponent<VerticalLayoutGroup>();
-        hudPad.padding = new RectOffset(14, 14, 7, 7);
+        hudPad.padding = new RectOffset(14, 14, 8, 8);
         hudPad.spacing = 5;
         hudPad.childControlWidth = true;
         hudPad.childControlHeight = true;
@@ -329,8 +338,11 @@ public sealed partial class SimulationView
         hudPad.childForceExpandHeight = false;
 
         var hudTopRow = Row(topHud, 8);
-        hudBadge = Label(hudTopRow, "시뮬레이션 준비", 13, 18, ink, TextAnchor.MiddleLeft, bold: true);
-        hudDetail = Label(hudTopRow, "", 12, 18, muted, TextAnchor.MiddleRight);
+        hudTopRow.GetComponent<HorizontalLayoutGroup>().childForceExpandWidth = false;
+        hudBadge = UiKit.CreateCrispText(hudTopRow, font, "시뮬레이션 준비", 13, 18f, ink, TextAnchor.MiddleLeft,
+            bold: true, fillParent: false, flexibleWidth: 0f, autoWidth: true);
+        hudDetail = UiKit.CreateCrispText(hudTopRow, font, "", 12, 18f, muted, TextAnchor.MiddleRight,
+            bold: false, fillParent: false, flexibleWidth: 1f);
         hudProgressBar = UiKit.CreateProgressBar(topHud, 6f);
         topHud.gameObject.SetActive(false);
 
@@ -342,9 +354,9 @@ public sealed partial class SimulationView
         camLayout.childControlWidth = camLayout.childControlHeight = true;
         camLayout.childForceExpandWidth = true;
         camLayout.childForceExpandHeight = true;
-        hudSettingsBtn = MakeButton(cameraToolbar, "캐릭터", OpenCharacterSettingsModal, false, 30);
-        MakeButton(cameraToolbar, "3D / 위에서 보기", app.ToggleCamera, false, 30);
-        MakeButton(cameraToolbar, "카메라 초기화", app.ResetCamera, false, 30);
+        hudSettingsBtn = MakeButton(cameraToolbar, "캐릭터", OpenCharacterSettingsModal, false, 30, fontSizeOverride: 12);
+        MakeButton(cameraToolbar, "3D / 위에서 보기", app.ToggleCamera, false, 30, fontSizeOverride: 12);
+        MakeButton(cameraToolbar, "카메라 초기화", app.ResetCamera, false, 30, fontSizeOverride: 12);
         cameraToolbar.gameObject.SetActive(false);
 
         reopenPanel = MakeFloatingButton(root, "창 열기", () => SetPanelCollapsed(false));
@@ -357,6 +369,7 @@ public sealed partial class SimulationView
         BuildCourseResultModal(root, motor);
         BuildTrainingResultModal(root, motor);
         BuildNavigationResultModal(root, app);
+        BuildLibraryAndLeaderboard(root, app, motor);
         LoadNavPreset(navPresets[(int)Learning]);
         RegenerateNavRandomParameters(notifyStatus: false);
         RefreshSettings();
@@ -364,6 +377,7 @@ public sealed partial class SimulationView
         MapTools(MapTool.Select, ObstacleKind.Wall, null);
         TrainingControls(false, false);
         RefreshCharacterBadge(app.CurrentCharacter);
+        SyncLayerOrder();
         UpdateLayout();
     }
 
@@ -515,7 +529,7 @@ public sealed partial class SimulationView
             ? "0.25단위 상태표에 목적지 기준 8방향 가치를 저장하며, 역방향 백업으로 미로를 빠르게 수렴합니다."
             : Learning == LearningMethod.Dqn ? "12→32→8 신경망과 Double DQN·최단 성공 경로 재생으로 8방향 행동 가치를 학습합니다."
             : "크리틱 가치를 8방향 Softmax 정책으로 증류하는 Actor-Critic + Self-Imitation 정책 경사로 학습합니다.";
-        if (algorithmForm != null) LayoutRebuilder.ForceRebuildLayoutImmediate(algorithmForm);
+        if (algorithmForm != null) RebuildLayout(algorithmForm);
     }
 
     void SelectPage(bool map)
@@ -525,6 +539,7 @@ public sealed partial class SimulationView
         mapForm.parent.parent.gameObject.SetActive(map);
         algorithmForm.parent.parent.gameObject.SetActive(!map);
         Paint(settingsTabs, map ? 0 : 1);
+        RebuildLayout(map ? mapForm : algorithmForm);
     }
 
     public bool IsOverCameraControls(Vector2 screen)
@@ -537,6 +552,8 @@ public sealed partial class SimulationView
             return true;
         if (topHud.gameObject.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(topHud, screen))
+            return true;
+        if (IsOverLeaderboardUi(screen))
             return true;
         return false;
     }
@@ -576,6 +593,7 @@ public sealed partial class SimulationView
         trainingPanel.gameObject.SetActive(training);
         pause.GetComponentInChildren<Text>().text = paused ? "재개" : "일시정지";
         if (!training) UpdateTrainingHud(false, "", "", 0f);
+        if (run != null && run.gameObject.activeInHierarchy) RebuildLayout(run);
     }
 
     void UpdateTrainingSpeed() => trainingSpeedLabel.text = $"학습 화면 속도  {TrainingSpeed:F0} 행동/초";
@@ -631,6 +649,7 @@ public sealed partial class SimulationView
         stop.interactable = busy;
         demo.interactable = !busy && ready;
         saveNavigation.interactable = !busy && ready;
+        save.transform.parent.gameObject.SetActive(dqn);
         save.gameObject.SetActive(dqn);
         load.gameObject.SetActive(dqn);
         save.interactable = !busy && ready;
@@ -702,10 +721,87 @@ public sealed partial class SimulationView
             app.SyncCameraViewport(viewport);
         }
 
-        float availableWidth = viewport.width * layoutSize.x - 24f;
-        PlaceCameraControl(cameraToolbar, viewport.center.x, Mathf.Min(396f, availableWidth), 38f, 12f);
-        PlaceCameraControl(topHud, viewport.center.x, Mathf.Min(440f, availableWidth), 42f, 58f);
+        // 좌측 경계(패널 또는 '창 열기' 버튼)와 우측 트로피 버튼 사이 안전 영역 계산
+        float viewLeftX = viewport.xMin * layoutSize.x;
+        float viewCenterX = viewport.center.x * layoutSize.x;
+        bool hasReopen = activeSidePanel != null && PanelCollapsed;
+        float camSafeLeft = hasReopen ? 140f : (viewLeftX + 12f);
+        float camSafeRight = layoutSize.x - 66f; // 우측 트로피(14 + 40) + 12px 여백
+        float camSafeWidth = Mathf.Max(220f, camSafeRight - camSafeLeft);
+        float camW = Mathf.Min(408f, camSafeWidth);
+        float camCenterX = Mathf.Clamp(viewCenterX, camSafeLeft + camW * .5f, Mathf.Max(camSafeLeft + camW * .5f, camSafeRight - camW * .5f));
+        PlaceTopControlPx(cameraToolbar, camCenterX, camW, 38f, 12f);
+
+        // 상단 진행 HUD는 카메라 툴바 아래(top=60px), 리더보드 창이 열려 있으면 왼쪽으로 자동 회피
+        float hudSafeLeft = viewLeftX + 12f;
+        float hudSafeRight = IsLeaderboardOpen
+            ? (layoutSize.x - 14f - LeaderboardWindowWidth - 12f)
+            : (layoutSize.x - 14f);
+        if (hudSafeRight - hudSafeLeft < 240f)
+            hudSafeRight = layoutSize.x - 14f;
+        float hudW = Mathf.Min(440f, Mathf.Max(240f, hudSafeRight - hudSafeLeft));
+        float hudCenterX = Mathf.Clamp(viewCenterX, hudSafeLeft + hudW * .5f, Mathf.Max(hudSafeLeft + hudW * .5f, hudSafeRight - hudW * .5f));
+        PlaceTopControlPx(topHud, hudCenterX, hudW, 48f, 60f);
+
         PlaceCameraControl((RectTransform)reopenPanel.transform, 0f, 114f, 38f, 12f, 71f);
+        UpdateLeaderboardWindowSize();
+    }
+
+    static void PlaceTopControlPx(RectTransform control, float centerX, float width, float height, float top)
+    {
+        control.anchorMin = control.anchorMax = new Vector2(0f, 1f);
+        control.pivot = new Vector2(.5f, 1f);
+        control.anchoredPosition = new Vector2(centerX, -top);
+        control.sizeDelta = new Vector2(width, height);
+    }
+
+    void SyncLayerOrder()
+    {
+        // 1. 기본 허브 화면 · 좌측 설정 패널
+        if (home != null) home.SetAsLastSibling();
+        if (!characterSelectOverlayMode && characterSelect != null) characterSelect.SetAsLastSibling();
+        if (menu != null) menu.SetAsLastSibling();
+        if (settings != null) settings.SetAsLastSibling();
+        if (run != null) run.SetAsLastSibling();
+        if (motorPanel != null) motorPanel.SetAsLastSibling();
+
+        // 2. 상단 · 모서리 고정 HUD
+        if (cameraToolbar != null) cameraToolbar.SetAsLastSibling();
+        if (topHud != null) topHud.SetAsLastSibling();
+        if (reopenPanel != null) reopenPanel.transform.SetAsLastSibling();
+
+        // 3. 비차단 리더보드 플로팅 창 & 우측 상단 트로피 버튼
+        if (leaderboardWindow != null) leaderboardWindow.SetAsLastSibling();
+        if (trophyButton != null) trophyButton.transform.SetAsLastSibling();
+
+        // 4. 학습 · 길찾기 · 코스 결과 모달
+        if (courseResultModal != null) courseResultModal.SetAsLastSibling();
+        if (trainingResultModal != null) trainingResultModal.SetAsLastSibling();
+        if (navigationResultModal != null) navigationResultModal.SetAsLastSibling();
+
+        // 5. 모델 목록 · 캐릭터 오버레이 · 이름 입력 · 저장 확인 모달
+        if (modelListModal != null) modelListModal.SetAsLastSibling();
+        if (characterSelectOverlayMode && characterSelect != null) characterSelect.SetAsLastSibling();
+        if (nameInputModal != null) nameInputModal.SetAsLastSibling();
+        if (modal != null) modal.SetAsLastSibling();
+
+        // 6. 호버 툴팁 (항상 최상단)
+        if (tooltip != null && tooltip.BoxRect != null)
+            tooltip.BoxRect.SetAsLastSibling();
+    }
+
+    static void RebuildLayout(RectTransform target)
+    {
+        if (target == null) return;
+        LayoutRebuilder.ForceRebuildLayoutImmediate(target);
+        LayoutRebuilder.ForceRebuildLayoutImmediate(target);
+    }
+
+    public void SelectNavigationSearch(SearchMethod method)
+    {
+        UsesLearning = false;
+        Search = method;
+        RefreshSettings();
     }
 
     static void PlaceCameraControl(RectTransform control, float center, float width, float height, float top, float x = 0f)
@@ -910,11 +1006,11 @@ public sealed partial class SimulationView
         hlg.childForceExpandHeight = false;
         hlg.childAlignment = TextAnchor.MiddleLeft;
         var rowLe = row.gameObject.AddComponent<LayoutElement>();
-        rowLe.minHeight = rowLe.preferredHeight = Mathf.Max(rowHeight, 22f);
+        rowLe.minHeight = Mathf.Max(rowHeight, 22f);
         rowLe.flexibleHeight = 0f;
 
-        UiKit.CreateCrispText(row, font, title, fontSize, rowHeight, color, TextAnchor.MiddleLeft, bold: bold,
-            fillParent: false, flexibleWidth: 1f);
+        UiKit.CreateCrispText(row, font, title, fontSize, 0f, color, TextAnchor.MiddleLeft, bold: bold,
+            fillParent: false, flexibleWidth: 1f, lineSpacing: 1.15f);
         AddHelpIcon(row, title, helpTip);
         return row;
     }
@@ -1065,9 +1161,12 @@ public sealed partial class SimulationView
     {
         overlay.gameObject.SetActive(true);
         var scroll = overlay.GetComponentInChildren<ScrollRect>();
-        LayoutRebuilder.ForceRebuildLayoutImmediate(scroll.content);
-        scroll.StopMovement();
-        scroll.content.anchoredPosition = Vector2.zero;
+        if (scroll != null && scroll.content != null)
+        {
+            RebuildLayout(scroll.content);
+            scroll.StopMovement();
+            scroll.content.anchoredPosition = Vector2.zero;
+        }
         UpdateLayout();
     }
 
@@ -1092,7 +1191,7 @@ public sealed partial class SimulationView
         control.onClick.AddListener(() => action());
         int fontSize = fontSizeOverride > 0 ? fontSizeOverride : (height >= 42 ? 15 : 13);
         UiKit.CreateCrispText(rect, font, caption, fontSize, 0f, ink, TextAnchor.MiddleCenter,
-            bold: primary, fillParent: true);
+            bold: primary, fillParent: true, horizontalPadding: 4f);
         return control;
     }
 
@@ -1107,7 +1206,11 @@ public sealed partial class SimulationView
         layout.childForceExpandWidth = true;
         layout.childForceExpandHeight = false;
 
-        int choiceFontSize = labels.Length >= 4 ? 11 : labels.Length == 3 ? 12 : 13;
+        int maxLen = 0;
+        for (int i = 0; i < labels.Length; i++)
+            if (labels[i] != null && labels[i].Length > maxLen) maxLen = labels[i].Length;
+        int choiceFontSize = (labels.Length >= 4 || (labels.Length >= 3 && maxLen >= 9)) ? 11
+            : labels.Length == 3 ? 12 : 13;
         var choices = new Button[labels.Length];
         for (int i = 0; i < labels.Length; i++)
         {
@@ -1167,7 +1270,7 @@ public sealed partial class SimulationView
     void Field(RectTransform parent, string key, string title, string value, string helpTip = null)
     {
         if (string.IsNullOrEmpty(helpTip))
-            Label(parent, title, 13, 20, muted);
+            Label(parent, title, 13, 0, muted);
         else
             LabelWithHelpRow(parent, title, 13, 20, muted, helpTip);
         inputs.Add(key, Input(parent, value, "", 32));

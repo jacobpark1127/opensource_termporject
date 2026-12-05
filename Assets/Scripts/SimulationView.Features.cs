@@ -188,6 +188,8 @@ public sealed partial class SimulationView
     bool manualMotor, isMotorCourse, motorBusy;
 
     public bool ModalOpen => (modal != null && modal.gameObject.activeSelf) ||
+                             (nameInputModal != null && nameInputModal.gameObject.activeSelf) ||
+                             (modelListModal != null && modelListModal.gameObject.activeSelf) ||
                              (characterSelectOverlayMode && characterSelect != null && characterSelect.gameObject.activeSelf) ||
                              (courseResultModal != null && courseResultModal.gameObject.activeSelf) ||
                              (trainingResultModal != null && trainingResultModal.gameObject.activeSelf) ||
@@ -337,6 +339,8 @@ public sealed partial class SimulationView
             Paint(motorSources, index);
         }, segmented: true);
         Paint(motorSources, 0);
+        motorSelectedModelLabel = Label(demoBlock, "선택된 모델: 저장된 모델 없음", 12, 0, muted);
+        MakeButton(demoBlock, "저장된 모델 목록에서 불러오기", () => OpenMotorModelPicker(previousMotorTask ?? MotorTask.Walk, forCourse: false), false, 32);
         Label(demoBlock, "기본 추천 버전은 내장 최적화 관절 동작으로 바로 실행되며, 사용자 학습 버전은 직접 학습해 저장한 모델을 사용합니다.", 12, 0, muted);
         MakeButton(demoBlock, "추천값 불러오기", () =>
         {
@@ -361,12 +365,17 @@ public sealed partial class SimulationView
             CourseWalkSource = (MotorSource)index;
             Paint(walkSources, index);
         }, segmented: true);
+        courseWalkModelLabel = Label(cWalkBlock, "선택된 걷기 모델: 저장된 모델 없음", 11, 0, muted);
+        MakeButton(cWalkBlock, "저장된 걷기 모델 선택", () => OpenMotorModelPicker(MotorTask.Walk, forCourse: true), false, 30);
+
         Label(cWalkBlock, "점프 방식", 13, 18, muted);
         jumpSources = Choices(cWalkBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
         {
             CourseJumpSource = (MotorSource)index;
             Paint(jumpSources, index);
         }, segmented: true);
+        courseJumpModelLabel = Label(cWalkBlock, "선택된 점프 모델: 저장된 모델 없음", 11, 0, muted);
+        MakeButton(cWalkBlock, "저장된 점프 모델 선택", () => OpenMotorModelPicker(MotorTask.Jump, forCourse: true), false, 30);
 
         var cNavBlock = SectionBlock(motorCourse, "길찾기 방식",
             titleTooltip: "일반 탐색(A* 등), 사전 학습 없이 즉시 실행되는 추천 AI 길찾기, 또는 직접 학습한 사용자 AI 중 선택합니다.");
@@ -392,6 +401,10 @@ public sealed partial class SimulationView
             CourseRecommendedAi = (LearningMethod)index;
             Paint(courseRecAiMethods, index);
         }, segmented: true);
+
+        courseLearnedAiGroup = Group(cNavBlock, "LearnedAiCourseNav");
+        courseNavModelLabel = Label(courseLearnedAiGroup, "선택된 길찾기 AI: 저장된 모델 없음", 12, 0, muted);
+        MakeButton(courseLearnedAiGroup, "저장된 길찾기 모델 목록", () => OpenNavigationModelPicker(forCourse: true), false, 30);
 
         Paint(walkSources, 0);
         Paint(jumpSources, 0);
@@ -435,9 +448,16 @@ public sealed partial class SimulationView
         MakeButton(cAdjRow, "+15°", () => motor.RotateCourseObstacle(15));
         MakeButton(cAdjRow, "삭제", motor.DeleteCourseObstacle);
         var cScaleRow = Row(ceToolBlock, 8);
-        cScaleRow.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.LowerLeft;
-        Field(Group(cScaleRow, "CourseScale"), "courseScale", "선택한 장애물 배율 (0.5~2)", "1");
-        MakeButton(cScaleRow, "배율 적용", motor.ResizeCourseObstacle, false, 32);
+        var cScaleHlg = cScaleRow.GetComponent<HorizontalLayoutGroup>();
+        cScaleHlg.childAlignment = TextAnchor.LowerLeft;
+        cScaleHlg.childForceExpandWidth = false;
+        var cScaleGroup = Group(cScaleRow, "CourseScale");
+        cScaleGroup.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        Field(cScaleGroup, "courseScale", "선택한 장애물 배율 (0.5~2)", "1");
+        var cScaleBtn = MakeButton(cScaleRow, "배율 적용", motor.ResizeCourseObstacle, false, 32);
+        var cScaleLe = cScaleBtn.GetComponent<LayoutElement>();
+        cScaleLe.minWidth = cScaleLe.preferredWidth = 92f;
+        cScaleLe.flexibleWidth = 0f;
         Label(ceToolBlock, "주황색 낮은 허들이 점프 대상입니다. 우클릭 드래그로 회전, 좌클릭 드래그로 화면을 이동합니다.", 12, 0, muted);
         motorCourseEditor.gameObject.SetActive(false);
 
@@ -456,6 +476,27 @@ public sealed partial class SimulationView
     {
         courseClassicalGroup.gameObject.SetActive(CourseNavigationMode == CourseNavMode.Classical);
         courseRecAiGroup.gameObject.SetActive(CourseNavigationMode == CourseNavMode.RecommendedAi);
+        if (courseLearnedAiGroup != null)
+            courseLearnedAiGroup.gameObject.SetActive(CourseNavigationMode == CourseNavMode.LearnedAi);
+        if (motorScrollContent != null) RebuildLayout(motorScrollContent);
+    }
+
+    public void SetMotorDemoSource(MotorSource source)
+    {
+        MotorDemoSource = source;
+        Paint(motorSources, (int)source);
+    }
+
+    public void SetCourseWalkSource(MotorSource source)
+    {
+        CourseWalkSource = source;
+        Paint(walkSources, (int)source);
+    }
+
+    public void SetCourseJumpSource(MotorSource source)
+    {
+        CourseJumpSource = source;
+        Paint(jumpSources, (int)source);
     }
 
     public void SetCourseNavMode(CourseNavMode mode)
@@ -552,7 +593,7 @@ public sealed partial class SimulationView
         barLe.flexibleHeight = 0f;
         courseResTopBar = barRect.GetComponent<Image>();
 
-        courseResTitle = Label(courseResCard, "완주 성공!", 26, 36, ink, TextAnchor.MiddleCenter, bold: true);
+        courseResTitle = Label(courseResCard, "완주 성공!", 26, 0, ink, TextAnchor.MiddleCenter, bold: true);
         courseResSubtitle = Label(courseResCard, "", 14, 0, muted, TextAnchor.MiddleCenter, lineSpacing: 1.25f);
 
         courseResReasonBox = RoundedBox(courseResCard, "FailureReasonCard", new Color(.78f, .30f, .30f, .16f));
@@ -571,18 +612,31 @@ public sealed partial class SimulationView
         {
             HideCourseResultModal();
             motor.ResetCourseToStandby();
-        }, true, 42);
+        }, true, 42, fontSizeOverride: 13);
         courseResSettingsBtn = MakeButton(btns, "설정으로 돌아가기", () =>
         {
             HideCourseResultModal();
             MotorStatus("코스 설정 또는 맵을 확인한 뒤 다시 실행할 수 있습니다.", "");
             SetPanelCollapsed(false);
-        }, false, 42);
+        }, false, 42, fontSizeOverride: 13);
         courseResMenuBtn = MakeButton(btns, "학습 선택", () =>
         {
             HideCourseResultModal();
             app.OpenMenu();
+        }, false, 42, fontSizeOverride: 13);
+
+        courseResLeaderboardBtn = MakeButton(courseResCard, "리더보드에 저장", () =>
+        {
+            PromptSaveLeaderboard(savedMsg =>
+            {
+                Caption(courseResLeaderboardBtn, "리더보드 저장 완료");
+                courseResLeaderboardBtn.interactable = false;
+                courseResSubtitle.text = savedMsg;
+                courseResSubtitle.color = new Color(.98f, .84f, .44f);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(courseResCard);
+            });
         }, false, 42);
+        UiKit.StyleButton(courseResLeaderboardBtn, false, customBase: new Color(.48f, .36f, .14f, 1f));
 
         courseResultModal.gameObject.SetActive(false);
     }
@@ -596,6 +650,7 @@ public sealed partial class SimulationView
 
         courseResTitle.text = summary.Success ? "완주 성공!" : "완주 실패";
         courseResTitle.color = summary.Success ? new Color(.56f, .90f, .73f) : new Color(.96f, .64f, .62f);
+        courseResSubtitle.color = muted;
         courseResSubtitle.text = summary.Success
             ? $"{summary.CharacterName} 모델이 모든 장애물과 허들을 통과해 목적지에 도착했습니다."
             : "실패 원인을 확인한 뒤 다시 도전하거나 주행 설정을 조정해 보세요.";
@@ -619,7 +674,16 @@ public sealed partial class SimulationView
         Caption(courseResSettingsBtn, summary.Success ? "설정으로 돌아가기" : "설정 수정");
         UiKit.StyleButton(courseResRetryBtn, true, customBase: summary.Success ? UiKit.Success : UiKit.Accent);
 
-        courseResultModal.transform.SetAsLastSibling();
+        bool canLb = summary.Success && motor.CanSaveCourseLeaderboard;
+        courseResLeaderboardBtn.gameObject.SetActive(summary.Success);
+        if (summary.Success)
+        {
+            Caption(courseResLeaderboardBtn, canLb ? "리더보드에 저장" : "리더보드 저장 완료");
+            courseResLeaderboardBtn.interactable = canLb;
+            UiKit.StyleButton(courseResLeaderboardBtn, false, customBase: new Color(.48f, .36f, .14f, 1f));
+        }
+
+        SyncLayerOrder();
         OpenCard(courseResultModal);
     }
 
@@ -640,7 +704,7 @@ public sealed partial class SimulationView
         barLe.flexibleHeight = 0f;
         trainResTopBar = barRect.GetComponent<Image>();
 
-        trainResTitle = Label(trainResCard, "걷기 학습 완료", 25, 34, ink, TextAnchor.MiddleCenter, bold: true);
+        trainResTitle = Label(trainResCard, "걷기 학습 완료", 25, 0, ink, TextAnchor.MiddleCenter, bold: true);
 
         var badgeWrap = Rect(trainResCard, "TrainBadgeWrap");
         var badgeHlg = badgeWrap.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -649,12 +713,17 @@ public sealed partial class SimulationView
         badgeHlg.childForceExpandWidth = badgeHlg.childForceExpandHeight = false;
         var badgeBox = RoundedBox(badgeWrap, "TrainResultBadge", new Color(.204f, .600f, .420f, .20f), pill: true);
         trainResBadgeBg = badgeBox.GetComponent<Image>();
+        var badgeInner = badgeBox.gameObject.AddComponent<HorizontalLayoutGroup>();
+        badgeInner.padding = new RectOffset(18, 18, 4, 4);
+        badgeInner.childAlignment = TextAnchor.MiddleCenter;
+        badgeInner.childControlWidth = badgeInner.childControlHeight = true;
+        badgeInner.childForceExpandWidth = badgeInner.childForceExpandHeight = false;
         var badgeLe = badgeBox.gameObject.AddComponent<LayoutElement>();
-        badgeLe.minWidth = badgeLe.preferredWidth = 220f;
+        badgeLe.minWidth = 180f;
         badgeLe.minHeight = badgeLe.preferredHeight = 28f;
         badgeLe.flexibleWidth = badgeLe.flexibleHeight = 0f;
-        trainResBadge = UiKit.CreateCrispText(badgeBox, font, "최종 시연 성공", 13, 0f, ink, TextAnchor.MiddleCenter,
-            bold: true, fillParent: true);
+        trainResBadge = UiKit.CreateCrispText(badgeBox, font, "최종 시연 성공", 13, 20f, ink, TextAnchor.MiddleCenter,
+            bold: true, fillParent: false, flexibleWidth: 0f, autoWidth: true);
 
         var summaryCard = RoundedBox(trainResCard, "TrainingSummaryCard", UiKit.CardInset);
         UiKit.AddBorder(summaryCard, UiKit.CardBorder);
@@ -671,20 +740,14 @@ public sealed partial class SimulationView
         var btns = Row(trainResCard, 8);
         trainResSaveBtn = MakeButton(btns, "저장", () =>
         {
-            if (motor.SaveLastTrainedModel(out string saveMsg, out bool ok))
+            PromptSaveMotorModel(saveMsg =>
             {
                 trainResNote.text = saveMsg;
                 trainResNote.color = new Color(.56f, .90f, .73f);
                 Caption(trainResSaveBtn, "저장 완료");
                 trainResSaveBtn.interactable = false;
                 LayoutRebuilder.ForceRebuildLayoutImmediate(trainResCard);
-            }
-            else
-            {
-                trainResNote.text = saveMsg;
-                trainResNote.color = new Color(.96f, .64f, .62f);
-                LayoutRebuilder.ForceRebuildLayoutImmediate(trainResCard);
-            }
+            });
         }, false, 40);
         trainResReplayBtn = MakeButton(btns, "다시 시연", () =>
         {
@@ -719,11 +782,7 @@ public sealed partial class SimulationView
                     "예 (저장하고 넘어가기)",
                     "아니오 (저장 안 하고 넘어가기)",
                     "취소",
-                    onPrimary: () =>
-                    {
-                        motor.SaveLastTrainedModel(out _, out _);
-                        goNext();
-                    },
+                    onPrimary: () => PromptSaveMotorModel(_ => goNext()),
                     onSecondary: goNext);
             }
             else
@@ -809,7 +868,7 @@ public sealed partial class SimulationView
             : "최종 장애물 달리기로 가기");
         UiKit.StyleButton(trainResNextBtn, true);
 
-        trainingResultModal.transform.SetAsLastSibling();
+        SyncLayerOrder();
         OpenCard(trainingResultModal);
     }
 
@@ -830,7 +889,7 @@ public sealed partial class SimulationView
         barLe.flexibleHeight = 0f;
         navResTopBar = barRect.GetComponent<Image>();
 
-        navResTitle = Label(navResCard, "길찾기 완료", 25, 34, ink, TextAnchor.MiddleCenter, bold: true);
+        navResTitle = Label(navResCard, "길찾기 완료", 25, 0, ink, TextAnchor.MiddleCenter, bold: true);
 
         var badgeWrap = Rect(navResCard, "NavBadgeWrap");
         var badgeHlg = badgeWrap.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -839,12 +898,17 @@ public sealed partial class SimulationView
         badgeHlg.childForceExpandWidth = badgeHlg.childForceExpandHeight = false;
         var badgeBox = RoundedBox(badgeWrap, "NavResultBadge", new Color(.204f, .600f, .420f, .20f), pill: true);
         navResBadgeBg = badgeBox.GetComponent<Image>();
+        var badgeInner = badgeBox.gameObject.AddComponent<HorizontalLayoutGroup>();
+        badgeInner.padding = new RectOffset(18, 18, 4, 4);
+        badgeInner.childAlignment = TextAnchor.MiddleCenter;
+        badgeInner.childControlWidth = badgeInner.childControlHeight = true;
+        badgeInner.childForceExpandWidth = badgeInner.childForceExpandHeight = false;
         var badgeLe = badgeBox.gameObject.AddComponent<LayoutElement>();
-        badgeLe.minWidth = badgeLe.preferredWidth = 200f;
+        badgeLe.minWidth = 170f;
         badgeLe.minHeight = badgeLe.preferredHeight = 28f;
         badgeLe.flexibleWidth = badgeLe.flexibleHeight = 0f;
-        navResBadge = UiKit.CreateCrispText(badgeBox, font, "목적지 도착 성공", 13, 0f, ink, TextAnchor.MiddleCenter,
-            bold: true, fillParent: true);
+        navResBadge = UiKit.CreateCrispText(badgeBox, font, "목적지 도착 성공", 13, 20f, ink, TextAnchor.MiddleCenter,
+            bold: true, fillParent: false, flexibleWidth: 0f, autoWidth: true);
 
         var summaryCard = RoundedBox(navResCard, "NavSummaryCard", UiKit.CardInset);
         UiKit.AddBorder(summaryCard, UiKit.CardBorder);
@@ -861,20 +925,14 @@ public sealed partial class SimulationView
         var btns = Row(navResCard, 8);
         navResSaveBtn = MakeButton(btns, "저장", () =>
         {
-            if (app.SaveNavigationInline(out string saveMsg))
+            PromptSaveNavigationModel(saveMsg =>
             {
                 navResNote.text = saveMsg;
                 navResNote.color = new Color(.56f, .90f, .73f);
                 Caption(navResSaveBtn, "저장 완료");
                 navResSaveBtn.interactable = false;
                 LayoutRebuilder.ForceRebuildLayoutImmediate(navResCard);
-            }
-            else
-            {
-                navResNote.text = saveMsg;
-                navResNote.color = new Color(.96f, .64f, .62f);
-                LayoutRebuilder.ForceRebuildLayoutImmediate(navResCard);
-            }
+            });
         }, false, 40);
         navResReplayBtn = MakeButton(btns, "다시 시연", () =>
         {
@@ -907,11 +965,7 @@ public sealed partial class SimulationView
                     "예 (저장하고 넘어가기)",
                     "아니오 (저장 안 하고 넘어가기)",
                     "취소",
-                    onPrimary: () =>
-                    {
-                        app.SaveNavigationInline(out _);
-                        goNext();
-                    },
+                    onPrimary: () => PromptSaveNavigationModel(_ => goNext()),
                     onSecondary: goNext);
             }
             else
@@ -1018,7 +1072,7 @@ public sealed partial class SimulationView
 
         navResReplayBtn.interactable = true;
         UiKit.StyleButton(navResNextBtn, true);
-        navigationResultModal.transform.SetAsLastSibling();
+        SyncLayerOrder();
         OpenCard(navigationResultModal);
     }
 
@@ -1034,7 +1088,7 @@ public sealed partial class SimulationView
         characterSelectLocked = false;
         if (charSelectBackdrop != null) charSelectBackdrop.color = new Color(.03f, .035f, .045f, .82f);
         if (charSelectBackBtn != null) Caption(charSelectBackBtn, "닫기");
-        characterSelect.transform.SetAsLastSibling();
+        SyncLayerOrder();
         previewStudio?.SetActive(true);
         OpenCard(characterSelect);
     }
@@ -1045,6 +1099,7 @@ public sealed partial class SimulationView
         characterSelectLocked = false;
         if (characterSelect != null) characterSelect.gameObject.SetActive(false);
         previewStudio?.SetActive(false);
+        SyncLayerOrder();
     }
 
     public void RefreshCharacterBadge(CharacterKind kind)
@@ -1065,7 +1120,7 @@ public sealed partial class SimulationView
         modalSecondary = null;
         modalTwoButtons.gameObject.SetActive(true);
         modalThreeButtons.gameObject.SetActive(false);
-        modal.transform.SetAsLastSibling();
+        SyncLayerOrder();
         OpenCard(modal);
     }
 
@@ -1081,7 +1136,7 @@ public sealed partial class SimulationView
         modalSecondary = onSecondary;
         modalTwoButtons.gameObject.SetActive(false);
         modalThreeButtons.gameObject.SetActive(true);
-        modal.transform.SetAsLastSibling();
+        SyncLayerOrder();
         OpenCard(modal);
     }
 
@@ -1101,6 +1156,8 @@ public sealed partial class SimulationView
         HideCourseResultModal();
         HideTrainingResultModal();
         HideNavigationResultModal();
+        if (nameInputModal != null) nameInputModal.gameObject.SetActive(false);
+        if (modelListModal != null) modelListModal.gameObject.SetActive(false);
         characterSelectOverlayMode = false;
         characterSelectLocked = false;
         bool showCharSelect = active == characterSelect;
@@ -1119,9 +1176,20 @@ public sealed partial class SimulationView
         cameraToolbar.gameObject.SetActive(showCamera);
         if (!showCamera) UpdateTrainingHud(false, "", "", 0f);
 
+        bool allowTrophy = active != home && !showCharSelect;
+        if (trophyButton != null)
+            trophyButton.gameObject.SetActive(allowTrophy);
+        if (!allowTrophy && leaderboardWindow != null)
+        {
+            leaderboardOpen = false;
+            leaderboardWindow.gameObject.SetActive(false);
+        }
+
         bool hasSide = active == settings || active == run || active == motorPanel;
         activeSidePanel = hasSide ? active : null;
         SetPanelCollapsed(false);
+        RefreshSelectedModelLabels();
+        SyncLayerOrder();
     }
 
     public void ShowHubScreen(int hubIndex)
@@ -1164,7 +1232,8 @@ public sealed partial class SimulationView
 
         UpdateMotorTrainingProgress(false, 0, 0, 0, 10, false, false, "");
         MotorControls(false, false);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
+        RefreshSelectedModelLabels();
+        RebuildLayout(motorScrollContent);
         if (motorScrollRect != null) motorScrollRect.verticalNormalizedPosition = 1f;
     }
 
@@ -1177,7 +1246,7 @@ public sealed partial class SimulationView
         Paint(courseTabs, editMap ? 1 : 0);
         if (editMap && isMotorCourse)
             MotorStatus(MotorSimulation.CourseEditAiWarning, "");
-        LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
+        RebuildLayout(motorScrollContent);
         if (motorScrollRect != null) motorScrollRect.verticalNormalizedPosition = 1f;
     }
 
@@ -1287,7 +1356,7 @@ public sealed partial class SimulationView
         if (motorRandomGroup != null) motorRandomGroup.gameObject.SetActive(!manualMotor);
         motorManual.gameObject.SetActive(manualMotor);
         Paint(motorInitialization, index);
-        if (motorScrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
+        if (motorScrollContent != null) RebuildLayout(motorScrollContent);
     }
 
     public float[] GetMotorRandomParametersCopy()
@@ -1329,7 +1398,7 @@ public sealed partial class SimulationView
         motorRandomPreviewBox.gameObject.SetActive(motorRandomExpanded);
         Caption(motorRandomToggleBtn, motorRandomExpanded ? "무작위 초기값 접기" : "설정된 무작위 초기값 보기");
         if (motorRandomExpanded) RebuildPreviewScroll(motorRandomPreviewBox);
-        if (motorScrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(motorScrollContent);
+        if (motorScrollContent != null) RebuildLayout(motorScrollContent);
     }
 
     public void ApplyMotorSettings(MotorSettings settings)

@@ -18,6 +18,7 @@ public sealed class MotorSimulation : MonoBehaviour
     static readonly float[] NeutralStance = new float[MotorRig.JointCount];
     static readonly float[] RecoverStance = { -10f, 20f, -10f, -10f, 20f, -10f, -8f, -8f };
     readonly MotorModel[,] models = new MotorModel[2, 2];
+    readonly string[,] selectedModelNames = new string[2, 2];
     readonly MapEditor courseEditor = new MapEditor();
 
     SimulationApp app;
@@ -73,10 +74,22 @@ public sealed class MotorSimulation : MonoBehaviour
     string lastTrainedEarlyStopReason = "";
     bool courseMapEditedByUser;
     int appliedTrainedNavVersion;
+    LeaderboardEntry lastCourseEntry;
+    LeaderboardSnapshot lastCourseSnapshot;
+    bool lastCourseSavedToLeaderboard;
+    MotorSource lastCourseWalkSource, lastCourseJumpSource;
+    CourseNavMode lastCourseNavMode;
+    SearchMethod lastCourseSearch;
+    LearningMethod lastCourseRecAi;
+    MotorModel lastCourseWalkModel, lastCourseJumpModel;
+    NavigationModel lastCourseNavModel;
 
     public bool Active => visible;
+    public MotorTask CurrentTask => task;
+    public bool IsCourseMode => isCourseMode;
     public ContinuousMap CurrentCourseMap => courseEditor.Map;
     public bool HasUnsavedTrainedModel => lastTrainedModel != null && !lastTrainedSaved;
+    public bool CanSaveCourseLeaderboard => lastCourseEntry != null && !lastCourseSavedToLeaderboard;
     public int BgEpisodes => episodes;
     public int PreviewShownCount => previewShown;
     public int MaxPreviewCount => maxPreviews;
@@ -676,6 +689,18 @@ public sealed class MotorSimulation : MonoBehaviour
         courseWalkLabel = walkName;
         courseJumpLabel = jumpName;
         courseNavLabel = navName;
+        lastCourseWalkSource = view.CourseWalkSource;
+        lastCourseJumpSource = view.CourseJumpSource;
+        lastCourseNavMode = view.CourseNavigationMode;
+        lastCourseSearch = view.CourseSearch;
+        lastCourseRecAi = view.CourseRecommendedAi;
+        lastCourseWalkModel = lastCourseWalkSource == MotorSource.Learned ? TryPeekMotorModel(MotorTask.Walk) : null;
+        lastCourseJumpModel = lastCourseJumpSource == MotorSource.Learned ? TryPeekMotorModel(MotorTask.Jump) : null;
+        lastCourseNavModel = lastCourseNavMode == CourseNavMode.LearnedAi && app.TryNavigationModel(out var usedNav, out _)
+            ? usedNav : null;
+        lastCourseEntry = null;
+        lastCourseSnapshot = null;
+        lastCourseSavedToLeaderboard = false;
         start = map.Start;
         target = map.Goal;
         nextWaypoint = 1;
@@ -930,7 +955,17 @@ public sealed class MotorSimulation : MonoBehaviour
             continueEpisodes: continueEp));
     }
 
-    public bool SaveLastTrainedModel(out string message, out bool ok)
+    public bool SaveLastTrainedModel(out string message, out bool ok) =>
+        SaveLastTrainedModelNamed(SuggestLastTrainedModelName(), overwrite: true, out message, out ok);
+
+    public string SuggestLastTrainedModelName() =>
+        ModelLibrary.SuggestMotorName(lastTrainedTask, lastTrainedChar);
+
+    public bool LastTrainedModelNameExists(string rawName) =>
+        ModelLibrary.ModelNameExists(lastTrainedTask == MotorTask.Walk ? ModelCategory.Walk : ModelCategory.Jump,
+            rawName, lastTrainedChar);
+
+    public bool SaveLastTrainedModelNamed(string rawName, bool overwrite, out string message, out bool ok)
     {
         if (lastTrainedModel == null)
         {
@@ -940,11 +975,12 @@ public sealed class MotorSimulation : MonoBehaviour
         }
         try
         {
-            string file = ModelName(lastTrainedTask, lastTrainedChar);
-            DataFiles.Save(file, lastTrainedModel);
+            ModelLibrary.SaveMotorModel(rawName, lastTrainedTask, lastTrainedChar, lastTrainedModel, overwrite, out string finalName);
             lastTrainedSaved = true;
-            message = $"학습 모델을 파일로 저장했습니다. ({file}.json)";
-            view.MotorStatus("사용자 학습 버전을 파일로 저장했습니다.", "");
+            selectedModelNames[(int)lastTrainedChar, (int)lastTrainedTask] = finalName;
+            message = $"'{finalName}' 모델로 저장했습니다.";
+            view.MotorStatus(message, "");
+            view.RefreshSelectedModelLabels();
             ok = true;
             return true;
         }
@@ -955,6 +991,72 @@ public sealed class MotorSimulation : MonoBehaviour
             ok = false;
             return false;
         }
+    }
+
+    public string SelectedMotorModelLabel(MotorTask kind)
+    {
+        var ch = CurrentChar;
+        string named = selectedModelNames[(int)ch, (int)kind];
+        if (!string.IsNullOrEmpty(named)) return named;
+        if (models[(int)ch, (int)kind] != null) return $"현재 세션 학습 ({models[(int)ch, (int)kind].completedPairs}쌍)";
+        var saved = ModelLibrary.ListMotorModels(kind, ch);
+        return saved.Count > 0 ? saved[0].name : "저장된 모델 없음";
+    }
+
+    public bool SelectSavedMotorModel(MotorTask kind, SavedModelEntry entry, out string message)
+    {
+        try
+        {
+            var ch = CurrentChar;
+            var loaded = ModelLibrary.LoadMotorModel(entry, kind, ch);
+            models[(int)ch, (int)kind] = loaded;
+            selectedModelNames[(int)ch, (int)kind] = entry.name;
+            message = $"'{entry.name}' {(kind == MotorTask.Walk ? "걷기" : "점프")} 모델을 불러왔습니다.";
+            view.MotorStatus(message, "");
+            view.RefreshSelectedModelLabels();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = "모델 불러오기 실패: " + ex.Message;
+            view.MotorStatus(message, "");
+            return false;
+        }
+    }
+
+    public void ApplyModelSnapshot(MotorTask kind, CharacterKind ch, MotorModel snapshot, string label)
+    {
+        if (snapshot == null) return;
+        models[(int)ch, (int)kind] = snapshot;
+        selectedModelNames[(int)ch, (int)kind] = string.IsNullOrEmpty(label) ? "리더보드 모델" : label;
+        view?.RefreshSelectedModelLabels();
+    }
+
+    MotorModel TryPeekMotorModel(MotorTask kind)
+    {
+        try { return GetModel(kind); }
+        catch { return null; }
+    }
+
+    public string SuggestCourseLeaderboardName() =>
+        lastCourseEntry != null
+            ? ModelLibrary.SuggestLeaderboardName(lastCourseEntry.character, courseEditor.Map, lastCourseEntry.timeSeconds)
+            : ModelLibrary.SuggestLeaderboardName(CurrentChar, courseEditor.Map, time);
+
+    public bool SaveLastCourseToLeaderboard(string rawName, out string message)
+    {
+        if (lastCourseEntry == null)
+        {
+            message = "저장할 완주 기록이 없습니다.";
+            return false;
+        }
+        bool ok = ModelLibrary.SaveLeaderboardEntry(rawName, lastCourseEntry, lastCourseSnapshot, out _, out message);
+        if (ok)
+        {
+            lastCourseSavedToLeaderboard = true;
+            view?.RefreshLeaderboardWindow();
+        }
+        return ok;
     }
 
     public void ReplayLastTrainedModel()
@@ -1430,6 +1532,47 @@ public sealed class MotorSimulation : MonoBehaviour
                 : (crossings.Count > 1
                     ? (nextCrossingIndex >= crossings.Count ? $"성공 ({crossings.Count}/{crossings.Count})" : $"미완료 ({nextCrossingIndex}/{crossings.Count})")
                     : (jumped || nextCrossingIndex >= crossings.Count ? "성공" : "실패"));
+
+            if (success)
+            {
+                string courseLabel = ModelLibrary.DescribeCourseName(courseEditor.Map);
+                lastCourseEntry = new LeaderboardEntry
+                {
+                    character = CurrentChar,
+                    courseName = courseLabel,
+                    timeSeconds = time,
+                    distance = distance,
+                    collisions = stage != null ? stage.Collisions : 0,
+                    jumpSummary = jumpText,
+                    walkLabel = courseWalkLabel ?? "기본 추천 버전",
+                    jumpLabel = courseJumpLabel ?? "기본 추천 버전",
+                    navLabel = courseNavLabel ?? "일반 탐색",
+                    walkSource = lastCourseWalkSource,
+                    jumpSource = lastCourseJumpSource,
+                    navMode = lastCourseNavMode,
+                    courseSearch = lastCourseSearch,
+                    courseRecommendedAi = lastCourseRecAi,
+                    hasWalkModel = lastCourseWalkModel != null,
+                    hasJumpModel = lastCourseJumpModel != null,
+                    hasNavModel = lastCourseNavModel != null
+                };
+                lastCourseSnapshot = new LeaderboardSnapshot
+                {
+                    hasWalkModel = lastCourseWalkModel != null,
+                    walkModel = lastCourseWalkModel,
+                    hasJumpModel = lastCourseJumpModel != null,
+                    jumpModel = lastCourseJumpModel,
+                    hasNavModel = lastCourseNavModel != null,
+                    navModel = lastCourseNavModel
+                };
+                lastCourseSavedToLeaderboard = false;
+            }
+            else
+            {
+                lastCourseEntry = null;
+                lastCourseSnapshot = null;
+                lastCourseSavedToLeaderboard = false;
+            }
 
             view.ShowCourseResultModal(new CourseResultSummary(
                 success,

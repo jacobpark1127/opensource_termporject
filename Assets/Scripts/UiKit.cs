@@ -42,7 +42,7 @@ public static class UiKit
     public static readonly Color HelpBg = new Color(.212f, .239f, .282f, 1f);
     public static readonly Color HelpHover = Accent;
 
-    static Sprite panelSprite, pillSprite, borderSprite, glowBorderSprite, pillBorderSprite, circleSprite;
+    static Sprite panelSprite, pillSprite, borderSprite, glowBorderSprite, pillBorderSprite, circleSprite, trophySprite;
 
     public static Sprite PanelSprite => panelSprite != null ? panelSprite : (panelSprite = CreateRoundedSprite(64, 7, 0f, false));
     public static Sprite PillSprite => pillSprite != null ? pillSprite : (pillSprite = CreateRoundedSprite(64, 9, 0f, false));
@@ -50,6 +50,7 @@ public static class UiKit
     public static Sprite GlowBorderSprite => glowBorderSprite != null ? glowBorderSprite : (glowBorderSprite = CreateRoundedSprite(64, 7, 2.6f, true));
     public static Sprite PillBorderSprite => pillBorderSprite != null ? pillBorderSprite : (pillBorderSprite = CreateRoundedSprite(64, 9, 1.25f, true));
     public static Sprite CircleSprite => circleSprite != null ? circleSprite : (circleSprite = CreateCircleSprite(64));
+    public static Sprite TrophySprite => trophySprite != null ? trophySprite : (trophySprite = CreateTrophySprite(64));
 
     static Sprite CreateRoundedSprite(int size, int radius, float thickness, bool hollow)
     {
@@ -117,10 +118,80 @@ public static class UiKit
         return sp;
     }
 
+    // 안티앨리어싱된 고해상도 절차적 트로피 아이콘 스프라이트(우측 상단 리더보드 버튼용)
+    static Sprite CreateTrophySprite(int size)
+    {
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+        var pixels = new Color32[size * size];
+
+        static float SdBox(float x, float y, float cx, float cy, float hw, float hh, float r)
+        {
+            float dx = Mathf.Abs(x - cx) - (hw - r);
+            float dy = Mathf.Abs(y - cy) - (hh - r);
+            float ox = Mathf.Max(dx, 0f), oy = Mathf.Max(dy, 0f);
+            return Mathf.Sqrt(ox * ox + oy * oy) + Mathf.Min(Mathf.Max(dx, dy), 0f) - r;
+        }
+
+        static float SdEllipseRing(float x, float y, float cx, float cy, float rx, float ry, float halfThick)
+        {
+            float nx = (x - cx) / rx;
+            float ny = (y - cy) / ry;
+            float len = Mathf.Sqrt(nx * nx + ny * ny);
+            float approxDist = (len - 1f) * Mathf.Min(rx, ry);
+            return Mathf.Abs(approxDist) - halfThick;
+        }
+
+        for (int py = 0; py < size; py++)
+        for (int px = 0; px < size; px++)
+        {
+            // 정규화 좌표 [-1, 1] (y=+1 위쪽, y=-1 아래쪽)
+            float x = ((px + .5f) / size) * 2f - 1f;
+            float y = ((py + .5f) / size) * 2f - 1f;
+            float ax = Mathf.Abs(x);
+
+            // 1. 컵 본체 (위쪽이 넓고 아래쪽으로 둥글게 좁아지는 형태)
+            float cupHalfW = Mathf.Lerp(0.18f, 0.46f, Mathf.Clamp01((y + 0.16f) / 0.86f));
+            float cupDist = SdBox(x, y, 0f, 0.30f, cupHalfW, 0.44f, 0.14f);
+            // 상단 림(테두리 강조)
+            float rimDist = SdBox(x, y, 0f, 0.72f, 0.50f, 0.06f, 0.03f);
+
+            // 2. 좌우 대칭 손잡이 고리 (컵 바깥쪽 영역만 유지)
+            float handleOuter = SdEllipseRing(ax, y, 0.45f, 0.42f, 0.27f, 0.22f, 0.055f);
+            if (ax < 0.36f) handleOuter = 1f;
+
+            // 3. 목(기둥) + 받침대
+            float stemDist = SdBox(x, y, 0f, -0.30f, 0.11f, 0.22f, 0.03f);
+            float collarDist = SdBox(x, y, 0f, -0.50f, 0.28f, 0.07f, 0.03f);
+            float baseDist = SdBox(x, y, 0f, -0.68f, 0.44f, 0.11f, 0.04f);
+
+            float d = Mathf.Min(cupDist, rimDist);
+            d = Mathf.Min(d, handleOuter);
+            d = Mathf.Min(d, stemDist);
+            d = Mathf.Min(d, collarDist);
+            d = Mathf.Min(d, baseDist);
+
+            float aa = 2.0f / size;
+            float alpha = Mathf.Clamp01((aa * .65f - d) / (aa * 1.3f));
+            pixels[py * size + px] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+        }
+
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        var sp = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(.5f, .5f), 100f);
+        sp.hideFlags = HideFlags.HideAndDontSave;
+        return sp;
+    }
+
     // 2배 해상도로 동적 글꼴을 래스터화하고 0.5배 스케일로 선명하게 다운샘플링하는 고해상도 텍스트 생성기.
     public static Text CreateCrispText(Transform parent, Font font, string value, int size, float fixedHeight,
         Color color, TextAnchor alignment = TextAnchor.MiddleLeft, bool bold = false,
-        bool fillParent = false, float flexibleWidth = -1f, float lineSpacing = 1.15f, bool autoWidth = false)
+        bool fillParent = false, float flexibleWidth = -1f, float lineSpacing = 1.15f, bool autoWidth = false,
+        float horizontalPadding = 0f)
     {
         var hostGo = new GameObject("TextHost", typeof(RectTransform));
         var host = (RectTransform)hostGo.transform;
@@ -129,7 +200,8 @@ public static class UiKit
         {
             host.anchorMin = Vector2.zero;
             host.anchorMax = Vector2.one;
-            host.offsetMin = host.offsetMax = Vector2.zero;
+            host.offsetMin = new Vector2(horizontalPadding, 0f);
+            host.offsetMax = new Vector2(-horizontalPadding, 0f);
         }
 
         var textGo = new GameObject("Text", typeof(RectTransform), typeof(Text));
@@ -333,7 +405,7 @@ public sealed class CrispTextLayout : MonoBehaviour, ILayoutElement
         if (hostRect != null)
         {
             LayoutRebuilder.MarkLayoutForRebuild(hostRect);
-            if (autoWidth && hostRect.parent is RectTransform parentRect)
+            if (hostRect.parent is RectTransform parentRect)
                 LayoutRebuilder.MarkLayoutForRebuild(parentRect);
         }
     }
@@ -431,31 +503,88 @@ public sealed class TooltipController : MonoBehaviour
 
     public void Show(string title, string body, RectTransform anchor)
     {
-        if (boxRect == null || canvasRect == null) return;
+        if (boxRect == null || canvasRect == null || anchor == null) return;
+        var cr = canvasRect.rect;
+        const float pad = 12f;
+        const float gap = 10f;
+
+        float maxBoxWidth = Mathf.Clamp(cr.width - pad * 2f, 180f, 320f);
+        boxRect.sizeDelta = new Vector2(maxBoxWidth, boxRect.sizeDelta.y);
         titleText.text = title;
         bodyText.text = body;
         boxRect.gameObject.SetActive(true);
         boxRect.SetAsLastSibling();
         LayoutRebuilder.ForceRebuildLayoutImmediate(boxRect);
+        LayoutRebuilder.ForceRebuildLayoutImmediate(boxRect);
 
+        // 트리거 요소의 4개 꼭짓점을 캔버스 로컬 좌표로 변환해 정확한 화면 사각형을 구한다.
         Vector3[] corners = new Vector3[4];
         anchor.GetWorldCorners(corners);
         Camera cam = rootCanvas != null && rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay ? rootCanvas.worldCamera : null;
-        Vector2 screenPt = RectTransformUtility.WorldToScreenPoint(cam, corners[2]);
-        RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, screenPt, cam, out Vector2 localPos);
+        float aMinX = float.MaxValue, aMaxX = float.MinValue;
+        float aMinY = float.MaxValue, aMaxY = float.MinValue;
+        for (int i = 0; i < 4; i++)
+        {
+            Vector2 screenPt = RectTransformUtility.WorldToScreenPoint(cam, corners[i]);
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, screenPt, cam, out Vector2 lp);
+            if (lp.x < aMinX) aMinX = lp.x;
+            if (lp.x > aMaxX) aMaxX = lp.x;
+            if (lp.y < aMinY) aMinY = lp.y;
+            if (lp.y > aMaxY) aMaxY = lp.y;
+        }
 
-        float width = boxRect.rect.width > 10f ? boxRect.rect.width : 320f;
+        float width = boxRect.rect.width > 10f ? boxRect.rect.width : maxBoxWidth;
         float height = boxRect.rect.height > 10f ? boxRect.rect.height : 84f;
-        var cr = canvasRect.rect;
-        const float pad = 12f;
 
-        float x = localPos.x + 10f;
-        if (x + width > cr.xMax - pad) x = localPos.x - width - 26f;
-        x = Mathf.Clamp(x, cr.xMin + pad, cr.xMax - width - pad);
+        float minX = cr.xMin + pad;
+        float maxX = Mathf.Max(minX, cr.xMax - width - pad);
+        float minY = cr.yMin + height + pad;
+        float maxY = Mathf.Max(minY, cr.yMax - pad);
 
-        float y = localPos.y + 8f;
-        if (y - height < cr.yMin + pad) y = cr.yMin + height + pad;
-        y = Mathf.Clamp(y, cr.yMin + height + pad, cr.yMax - pad);
+        float rightSpace = (cr.xMax - pad) - (aMaxX + gap);
+        float leftSpace = (aMinX - gap) - (cr.xMin + pad);
+        float belowSpace = (aMinY - gap) - (cr.yMin + pad);
+        float aboveSpace = (cr.yMax - pad) - (aMaxY + gap);
+
+        float x, y;
+        if (rightSpace >= width)
+        {
+            // 오른쪽 공간 충분: 트리거 오른쪽에 여백을 두고 배치 (상단/하단 경계 시 세로 클램프해도 트리거와 겹치지 않음)
+            x = aMaxX + gap;
+            y = Mathf.Clamp(aMaxY + 4f, minY, maxY);
+        }
+        else if (leftSpace >= width)
+        {
+            // 오른쪽 공간 부족(예: 우측 상단 트로피 버튼): 트리거 왼쪽으로 자동 반전 배치
+            x = aMinX - gap - width;
+            y = Mathf.Clamp(aMaxY + 4f, minY, maxY);
+        }
+        else if (belowSpace >= height)
+        {
+            // 좌우 모두 좁고 아래 공간 충분: 트리거 아래쪽으로 자동 반전 배치
+            x = Mathf.Clamp(aMinX, minX, maxX);
+            y = aMinY - gap;
+        }
+        else if (aboveSpace >= height)
+        {
+            // 아래 공간도 부족하면 트리거 위쪽에 배치
+            x = Mathf.Clamp(aMinX, minX, maxX);
+            y = aMaxY + gap + height;
+        }
+        else
+        {
+            // 극도로 좁은 화면 예외 처리: 가장 여유가 큰 방향으로 배치
+            if (belowSpace >= aboveSpace)
+            {
+                x = Mathf.Clamp(aMinX, minX, maxX);
+                y = Mathf.Clamp(aMinY - gap, minY, maxY);
+            }
+            else
+            {
+                x = Mathf.Clamp(aMinX, minX, maxX);
+                y = Mathf.Clamp(aMaxY + gap + height, minY, maxY);
+            }
+        }
 
         boxRect.anchoredPosition = new Vector2(x, y);
     }
@@ -471,20 +600,27 @@ public sealed class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPoint
     TooltipController controller;
     string title, body;
     Image badgeImage;
+    Func<bool> shouldShow;
 
     public string Title => title;
     public string Body => body;
 
-    public void Bind(TooltipController controller, string title, string body, Image badgeImage)
+    public void Bind(TooltipController controller, string title, string body, Image badgeImage, Func<bool> shouldShow = null)
     {
         this.controller = controller;
         this.title = title;
         this.body = body;
         this.badgeImage = badgeImage;
+        this.shouldShow = shouldShow;
     }
 
     public void OnPointerEnter(PointerEventData eventData)
     {
+        if (shouldShow != null && !shouldShow())
+        {
+            controller?.Hide();
+            return;
+        }
         if (badgeImage != null) badgeImage.color = UiKit.HelpHover;
         controller?.Show(title, body, (RectTransform)transform);
     }

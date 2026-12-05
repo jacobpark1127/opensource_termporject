@@ -50,6 +50,7 @@ public static class CoreUnitTests
             ("DataFiles_SerializationAndValidation", TestDataFilesAndSerialization),
             ("EarlyStopping_NavigationAndMotorStateTransitions", TestEarlyStoppingAndContinuation),
             ("LearnedAi_CourseHurdleAndCrossMapTransfer", TestLearnedAiCourseAndTransfer),
+            ("ModelLibrary_MultiModelAndLeaderboardTop5", TestModelLibraryAndLeaderboard),
         };
 
         passed = 0;
@@ -248,12 +249,16 @@ public static class CoreUnitTests
         Assert(!DataFiles.ValidNumbers(new[] { 0f, 10.1f, 1f }, 3, 10f), "Out-of-range must fail ValidNumbers.");
         Assert(!DataFiles.ValidNumbers(new[] { 0f, 1f }, 3, 10f), "Wrong length must fail ValidNumbers.");
 
-        // MapData JSON 왕복
+        // MapData JSON 왕복 (추천 코스 1 + 갈림길 미로 포함)
         var originalMap = RunningCourse.CreateMap(0);
         string mapJson = JsonUtility.ToJson(MapData.Capture(originalMap));
         var restoredMap = JsonUtility.FromJson<MapData>(mapJson).Restore();
         Assert(restoredMap.MapKey() == originalMap.MapKey(), "MapData JSON round-trip must preserve MapKey.");
         Assert(restoredMap.Obstacles.Count == originalMap.Obstacles.Count, "Obstacle count mismatch after Restore.");
+
+        var mazeMap = ContinuousMap.ExampleMaze();
+        var restoredMaze = JsonUtility.FromJson<MapData>(JsonUtility.ToJson(MapData.Capture(mazeMap))).Restore();
+        Assert(restoredMaze.MapKey() == mazeMap.MapKey(), "ExampleMaze MapData JSON round-trip must succeed and preserve MapKey.");
 
         // NavigationModel JSON 왕복 + 손상 데이터 거부
         var dqnSettings = LearningSettings.Recommended(LearningMethod.Dqn);
@@ -443,6 +448,129 @@ public static class CoreUnitTests
                 Assert(finalRoute.Count >= 4 && crossings.Count >= 1,
                     $"Cross-map {method} must cross hurdle on Course {c + 1}.");
             }
+        }
+    }
+
+    static void TestModelLibraryAndLeaderboard()
+    {
+        // 1. 이름 정제 검증
+        Assert(string.IsNullOrEmpty(ModelLibrary.SanitizeName("   ")), "Whitespace name must be rejected.");
+        Assert(string.IsNullOrEmpty(ModelLibrary.SanitizeName("<>:\"/\\|?*")), "Invalid filename chars only must be rejected.");
+        Assert(ModelLibrary.SanitizeName(" 테크뇽_모델/01 ") == "테크뇽_모델01", "SanitizeName must strip invalid chars and trim.");
+
+        var createdModels = new List<SavedModelEntry>();
+        var createdLbIds = new List<string>();
+        try
+        {
+            // 2. 다중 모델 저장 (걷기 2개 + 중복 자동 번호 + 덮어쓰기)
+            var walkModel = new MotorModel
+            {
+                version = 3,
+                task = MotorTask.Walk,
+                character = CharacterKind.Technyong,
+                rig = MotorRig.LayoutFor(CharacterKind.Technyong),
+                environment = MotorModel.EnvironmentFor(MotorTask.Walk, CharacterKind.Technyong),
+                completedPairs = 12,
+                observations = MotorPolicy.Features,
+                actions = MotorPolicy.Outputs,
+                weights = MotorPolicy.CreateRecommendedParameters(MotorTask.Walk, CharacterKind.Technyong)
+            };
+
+            string baseName = "__UnitTest_Walk_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            var e1 = ModelLibrary.SaveMotorModel(baseName, MotorTask.Walk, CharacterKind.Technyong, walkModel, overwrite: true, out string n1);
+            createdModels.Add(e1);
+            Assert(n1 == baseName, "First save name mismatch.");
+            Assert(ModelLibrary.ModelNameExists(ModelCategory.Walk, baseName, CharacterKind.Technyong), "ModelNameExists must detect saved model.");
+
+            var e2 = ModelLibrary.SaveMotorModel(baseName, MotorTask.Walk, CharacterKind.Technyong, walkModel, overwrite: false, out string n2);
+            createdModels.Add(e2);
+            Assert(n2 != baseName && n2.StartsWith(baseName), "Auto-numbered duplicate save must append suffix: " + n2);
+
+            var list = ModelLibrary.ListMotorModels(MotorTask.Walk, CharacterKind.Technyong);
+            Assert(list.Exists(x => x.id == e1.id) && list.Exists(x => x.id == e2.id), "Both multi-saved walk models must appear in list.");
+            var loaded = ModelLibrary.LoadMotorModel(e1, MotorTask.Walk, CharacterKind.Technyong);
+            Assert(loaded != null && loaded.Compatible(MotorTask.Walk, CharacterKind.Technyong) && ArraysEqual(loaded.weights, walkModel.weights),
+                "Loaded walk model weights mismatch.");
+
+            // 길찾기 다중 모델 저장/로드/삭제
+            var course1 = RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0));
+            var navModel = TrainQuickNavModel(course1, LearningMethod.Dqn, 20, 912);
+            string navName = "__UnitTest_Nav_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            var en = ModelLibrary.SaveNavigationModel(navName, navModel, course1, overwrite: true, out _);
+            createdModels.Add(en);
+            var loadedNav = ModelLibrary.LoadNavigationModel(en);
+            Assert(loadedNav != null && loadedNav.method == LearningMethod.Dqn && ArraysEqual(loadedNav.parameters, navModel.parameters),
+                "Loaded navigation model mismatch.");
+
+            // 삭제 즉시 반영
+            ModelLibrary.DeleteModelEntry(e2);
+            createdModels.Remove(e2);
+            Assert(!ModelLibrary.ListMotorModels(MotorTask.Walk, CharacterKind.Technyong).Exists(x => x.id == e2.id),
+                "Deleted model must disappear from list immediately.");
+
+            // 3. 리더보드 6개 등록 -> TOP 5 정렬 및 스냅샷 왕복 검증
+            // 기존 리더보드 백업 후 검증 완료 시 복원
+            var backupEntries = ModelLibrary.ListLeaderboard();
+            var backupSnaps = new Dictionary<string, LeaderboardSnapshot>();
+            foreach (var b in backupEntries) backupSnaps[b.id] = ModelLibrary.LoadLeaderboardSnapshot(b.id);
+            foreach (var b in backupEntries) ModelLibrary.DeleteLeaderboardEntry(b.id);
+            try
+            {
+                float[] times = { 22.5f, 11.2f, 15.8f, 9.4f, 18.0f, 13.1f };
+                for (int i = 0; i < times.Length; i++)
+                {
+                    var entry = new LeaderboardEntry
+                    {
+                        timeSeconds = times[i],
+                        distance = 15.0f,
+                        collisions = 0,
+                        jumpSummary = "성공",
+                        character = CharacterKind.Technyong,
+                        courseName = "추천 코스 1 (기본)",
+                        walkLabel = "기본 추천 버전",
+                        jumpLabel = "기본 추천 버전",
+                        navLabel = "일반 탐색 · A*",
+                        walkSource = MotorSource.Prepared,
+                        jumpSource = MotorSource.Prepared,
+                        navMode = CourseNavMode.Classical,
+                        courseSearch = SearchMethod.AStar,
+                        hasWalkModel = true
+                    };
+                    var snap = new LeaderboardSnapshot
+                    {
+                        hasWalkModel = true,
+                        walkModel = walkModel,
+                        hasNavModel = true,
+                        navModel = navModel
+                    };
+                    ModelLibrary.SaveLeaderboardEntry($"__UnitTest_LB_{i}", entry, snap, out _, out _);
+                    createdLbIds.Add(entry.id);
+                }
+
+                var top = ModelLibrary.ListLeaderboard();
+                Assert(top.Count == ModelLibrary.MaxLeaderboardEntries, $"Leaderboard must cap at {ModelLibrary.MaxLeaderboardEntries}, got {top.Count}.");
+                Assert(Mathf.Abs(top[0].timeSeconds - 9.4f) < 1e-3f, $"Rank 1 should be 9.4s, got {top[0].timeSeconds}.");
+                Assert(Mathf.Abs(top[4].timeSeconds - 18.0f) < 1e-3f, $"Rank 5 should be 18.0s, got {top[4].timeSeconds}.");
+                var snap1 = ModelLibrary.LoadLeaderboardSnapshot(top[0].id);
+                Assert(snap1 != null && snap1.hasWalkModel && snap1.walkModel != null &&
+                       ArraysEqual(snap1.walkModel.weights, walkModel.weights) &&
+                       snap1.hasNavModel && snap1.navModel != null && snap1.navModel.method == LearningMethod.Dqn,
+                    "Leaderboard snapshot round-trip failed.");
+
+                string delId = top[0].id;
+                ModelLibrary.DeleteLeaderboardEntry(delId);
+                Assert(ModelLibrary.ListLeaderboard().Count == 4, "Leaderboard delete must remove entry immediately.");
+            }
+            finally
+            {
+                foreach (var e in ModelLibrary.ListLeaderboard()) ModelLibrary.DeleteLeaderboardEntry(e.id);
+                foreach (var b in backupEntries)
+                    ModelLibrary.SaveLeaderboardEntry(b.recordName, b, backupSnaps.TryGetValue(b.id, out var s) ? s : new LeaderboardSnapshot(), out _, out _);
+            }
+        }
+        finally
+        {
+            foreach (var m in createdModels) ModelLibrary.DeleteModelEntry(m);
         }
     }
 

@@ -71,7 +71,7 @@ public sealed class MapData
         foreach (var entry in obstacles)
         {
             if (entry == null || !Enum.IsDefined(typeof(ObstacleKind), entry.kind) ||
-                !DataFiles.Finite(entry.yaw) || !DataFiles.Finite(entry.scale) || entry.scale < .5f || entry.scale > 2f ||
+                !DataFiles.Finite(entry.yaw) || !DataFiles.Finite(entry.scale) || entry.scale < .25f || entry.scale > 2.5f ||
                 !map.TryObstacle(-1, new MapObstacle(entry.kind, entry.position, entry.yaw, entry.scale), out _))
                 throw new InvalidDataException("맵에 잘못된 장애물 데이터가 있습니다.");
         }
