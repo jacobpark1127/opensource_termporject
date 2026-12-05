@@ -23,6 +23,11 @@ public sealed partial class SimulationView
     Text leaderboardStatusText;
     bool leaderboardOpen;
 
+    // 우측 상단 전체화면 ↔ 창 모드 전환 버튼 (전 화면 상시 표시)
+    Button fullscreenButton;
+    Image fullscreenBtnBg, fullscreenIconImg;
+    TooltipTrigger fullscreenTooltipTrigger;
+
     // 설정창 현재 선택 모델 라벨 및 선택 버튼
     Text motorSelectedModelLabel, courseWalkModelLabel, courseJumpModelLabel, courseNavModelLabel;
     Button motorPickModelBtn, courseWalkPickBtn, courseJumpPickBtn;
@@ -472,7 +477,44 @@ public sealed partial class SimulationView
         tipTrigger.Bind(tooltip, "최종 트랙 리더보드",
             "최종 장애물 달리기 상위 5개 완주 기록을 확인하고 모델을 바로 불러옵니다.",
             badgeImage: null,
-            shouldShow: () => !IsLeaderboardOpen);
+            shouldShow: () => !IsLeaderboardOpen,
+            preferBelow: true);
+
+        // 우측 상단 고정 전체화면 ↔ 창 모드 전환 버튼 (40x38, 트로피 버튼 왼쪽 옆 · 전 화면 상시 표시)
+        var fsRect = RoundedBox(root, "FullscreenButton", Color.white);
+        UiKit.AddBorder(fsRect, UiKit.CardBorder);
+        fsRect.anchorMin = fsRect.anchorMax = fsRect.pivot = new Vector2(1f, 1f);
+        fsRect.anchoredPosition = new Vector2(-14f, -12f);
+        fsRect.sizeDelta = new Vector2(40f, 38f);
+        fullscreenBtnBg = fsRect.GetComponent<Image>();
+
+        fullscreenButton = fsRect.gameObject.AddComponent<Button>();
+        fullscreenButton.targetGraphic = fullscreenBtnBg;
+        UiKit.StyleButton(fullscreenButton, false, customBase: UiKit.HudGlass);
+        fullscreenButton.onClick.AddListener(() =>
+        {
+            tooltip?.Hide();
+            app.ToggleFullscreen();
+        });
+
+        var fsIconGo = new GameObject("FullscreenIcon", typeof(RectTransform), typeof(Image));
+        var fsIconRt = (RectTransform)fsIconGo.transform;
+        fsIconRt.SetParent(fsRect, false);
+        fsIconRt.anchorMin = fsIconRt.anchorMax = fsIconRt.pivot = new Vector2(.5f, .5f);
+        fsIconRt.sizeDelta = new Vector2(20f, 20f);
+        fsIconRt.anchoredPosition = Vector2.zero;
+        fullscreenIconImg = fsIconGo.GetComponent<Image>();
+        fullscreenIconImg.preserveAspect = true;
+        fullscreenIconImg.color = ink;
+        fullscreenIconImg.raycastTarget = false;
+
+        fullscreenTooltipTrigger = fsRect.gameObject.AddComponent<TooltipTrigger>();
+        fullscreenTooltipTrigger.Bind(tooltip, "전체화면 전환 (F11 / Alt+Enter)",
+            "모니터 해상도에 맞춰 전체화면으로 전환합니다.",
+            badgeImage: null,
+            shouldShow: null,
+            preferBelow: true);
+        RefreshFullscreenButtonVisual();
 
         // 트로피 바로 아래 비차단(Non-blocking) 플로팅 리더보드 창 (배경 딤 없음 · ModalOpen 제외)
         leaderboardWindow = RoundedBox(root, "FloatingLeaderboardWindow", UiKit.PanelBg);
@@ -561,12 +603,40 @@ public sealed partial class SimulationView
     void UpdateLeaderboardWindowSize()
     {
         if (leaderboardWindow == null || layoutSize.y <= 0f) return;
-        float maxH = Mathf.Clamp(layoutSize.y - 76f, 240f, 476f);
+        float maxH = Mathf.Clamp(layoutSize.y - 76f, 200f, 476f);
         leaderboardWindow.sizeDelta = new Vector2(LeaderboardWindowWidth, maxH);
+    }
+
+    void PositionTopRightButtons()
+    {
+        if (fullscreenButton == null) return;
+        bool trophyVisible = trophyButton != null && trophyButton.gameObject.activeSelf;
+        var fsRt = (RectTransform)fullscreenButton.transform;
+        fsRt.anchoredPosition = new Vector2(trophyVisible ? -62f : -14f, -12f);
+    }
+
+    public void RefreshFullscreenButtonVisual()
+    {
+        if (fullscreenButton == null || fullscreenIconImg == null) return;
+        bool isFull = app != null && app.IsFullscreen;
+        fullscreenIconImg.sprite = isFull ? UiKit.FullscreenExitSprite : UiKit.FullscreenEnterSprite;
+        fullscreenIconImg.color = isFull ? new Color(.75f, .88f, 1f, 1f) : ink;
+        if (fullscreenTooltipTrigger != null)
+        {
+            if (isFull)
+                fullscreenTooltipTrigger.SetContent("창 모드로 복원 (F11 / Alt+Enter)",
+                    "직전 창 크기로 돌아가며 테두리 드래그와 최대화 버튼으로 자유롭게 조절할 수 있습니다.");
+            else
+                fullscreenTooltipTrigger.SetContent("전체화면 전환 (F11 / Alt+Enter)",
+                    "모니터 네이티브 해상도에 맞춰 전체화면으로 전환합니다.");
+        }
     }
 
     bool IsOverLeaderboardUi(Vector2 screen)
     {
+        if (fullscreenButton != null && fullscreenButton.gameObject.activeInHierarchy &&
+            RectTransformUtility.RectangleContainsScreenPoint((RectTransform)fullscreenButton.transform, screen))
+            return true;
         if (trophyButton != null && trophyButton.gameObject.activeInHierarchy &&
             RectTransformUtility.RectangleContainsScreenPoint((RectTransform)trophyButton.transform, screen))
             return true;

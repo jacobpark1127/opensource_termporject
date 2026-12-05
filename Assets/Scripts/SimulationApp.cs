@@ -6,7 +6,9 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 public sealed partial class SimulationApp : MonoBehaviour
 {
@@ -67,6 +69,22 @@ public sealed partial class SimulationApp : MonoBehaviour
     string navEarlyStopReason = "";
     int navBatchEpisodes;
 
+    const int DefaultWindowWidth = 1440;
+    const int DefaultWindowHeight = 900;
+    const int MinTrackedWindowWidth = 640;
+    const int MinTrackedWindowHeight = 480;
+    int savedWindowWidth = DefaultWindowWidth;
+    int savedWindowHeight = DefaultWindowHeight;
+    int lastObservedScreenW, lastObservedScreenH;
+    FullScreenMode lastObservedFullScreenMode;
+    bool? pendingFullscreenState;
+    float pendingFullscreenExpireTime;
+    bool editorFullscreenState;
+
+    public bool IsFullscreen => Application.isEditor
+        ? editorFullscreenState
+        : (pendingFullscreenState ?? (Screen.fullScreenMode != FullScreenMode.Windowed));
+
     public CharacterKind CurrentCharacter { get; private set; } = CharacterKind.Technyong;
     public GameObject CharacterPrefab => characterPrefab;
     string Name => view.UsesLearning ? SimulationView.LearningNames[(int)view.Learning] : SimulationView.SearchNames[(int)view.Search];
@@ -75,6 +93,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     void Start()
     {
         Application.targetFrameRate = 60;
+        InitializeDisplayWindow();
         // 길찾기 초기 기본 맵을 최종 장애물 달리기 기본 코스(추천 코스 1, 허들 제외)와 통일한다.
         mapEditor.Load(RunningCourse.MapWithoutHurdles(RunningCourse.CreateMap(0)));
         // uGUI 레이아웃을 먼저 준비해 시작 화면이 월드 생성 순서에 의존하지 않게 한다.
@@ -91,6 +110,7 @@ public sealed partial class SimulationApp : MonoBehaviour
 
     void Update()
     {
+        HandleDisplayShortcutsAndResize();
         var mouse = Mouse.current;
         if (mouse == null || world == null || motor.Active || view.ModalOpen || !world.gameObject.activeSelf) return;
         var screen = mouse.position.ReadValue();
@@ -105,6 +125,134 @@ public sealed partial class SimulationApp : MonoBehaviour
     }
 
     void LateUpdate() => view?.UpdateLayout();
+
+    static void GetNativeDisplaySize(out int width, out int height)
+    {
+        width = Display.main != null ? Display.main.systemWidth : 0;
+        height = Display.main != null ? Display.main.systemHeight : 0;
+        if (width < MinTrackedWindowWidth || height < MinTrackedWindowHeight)
+        {
+            width = Screen.currentResolution.width;
+            height = Screen.currentResolution.height;
+        }
+        if (width < MinTrackedWindowWidth || height < MinTrackedWindowHeight)
+        {
+            width = 1920;
+            height = 1080;
+        }
+    }
+
+    static bool IsTypingInInputField()
+    {
+        var es = EventSystem.current;
+        if (es == null || es.currentSelectedGameObject == null) return false;
+        var input = es.currentSelectedGameObject.GetComponent<InputField>();
+        return input != null && input.isFocused;
+    }
+
+    void InitializeDisplayWindow()
+    {
+        GetNativeDisplaySize(out int dispW, out int dispH);
+        int maxW = Mathf.Max(800, dispW - 80);
+        int maxH = Mathf.Max(600, dispH - 100);
+        savedWindowWidth = Mathf.Clamp(DefaultWindowWidth, 800, maxW);
+        savedWindowHeight = Mathf.Clamp(DefaultWindowHeight, 600, maxH);
+
+        if (!Application.isEditor && !Application.isBatchMode)
+        {
+            if (Screen.fullScreenMode != FullScreenMode.Windowed || Screen.width > maxW || Screen.height > maxH)
+                Screen.SetResolution(savedWindowWidth, savedWindowHeight, FullScreenMode.Windowed);
+            else if (Screen.width >= MinTrackedWindowWidth && Screen.height >= MinTrackedWindowHeight)
+            {
+                savedWindowWidth = Screen.width;
+                savedWindowHeight = Screen.height;
+            }
+        }
+
+        lastObservedScreenW = Screen.width;
+        lastObservedScreenH = Screen.height;
+        lastObservedFullScreenMode = Screen.fullScreenMode;
+    }
+
+    public void ToggleFullscreen() => SetFullscreen(!IsFullscreen);
+
+    public void SetFullscreen(bool fullscreen)
+    {
+        GetNativeDisplaySize(out int dispW, out int dispH);
+        if (fullscreen)
+        {
+            if (!Application.isEditor && Screen.fullScreenMode == FullScreenMode.Windowed &&
+                Screen.width >= MinTrackedWindowWidth && Screen.height >= MinTrackedWindowHeight)
+            {
+                savedWindowWidth = Screen.width;
+                savedWindowHeight = Screen.height;
+            }
+            if (Application.isEditor)
+                editorFullscreenState = true;
+            else
+            {
+                pendingFullscreenState = true;
+                pendingFullscreenExpireTime = Time.unscaledTime + 0.5f;
+                Screen.SetResolution(dispW, dispH, FullScreenMode.FullScreenWindow);
+            }
+        }
+        else
+        {
+            int maxW = Mathf.Max(800, dispW - 60);
+            int maxH = Mathf.Max(600, dispH - 80);
+            int targetW = Mathf.Clamp(savedWindowWidth, 800, maxW);
+            int targetH = Mathf.Clamp(savedWindowHeight, 600, maxH);
+            if (Application.isEditor)
+                editorFullscreenState = false;
+            else
+            {
+                pendingFullscreenState = false;
+                pendingFullscreenExpireTime = Time.unscaledTime + 0.5f;
+                Screen.SetResolution(targetW, targetH, FullScreenMode.Windowed);
+            }
+        }
+
+        view?.RefreshFullscreenButtonVisual();
+        view?.UpdateLayout(forceSync: true);
+    }
+
+    void HandleDisplayShortcutsAndResize()
+    {
+        if (pendingFullscreenState.HasValue)
+        {
+            bool actualFull = Screen.fullScreenMode != FullScreenMode.Windowed;
+            if (actualFull == pendingFullscreenState.Value || Time.unscaledTime >= pendingFullscreenExpireTime)
+            {
+                pendingFullscreenState = null;
+                view?.RefreshFullscreenButtonVisual();
+            }
+        }
+
+        if (!Application.isEditor && Screen.fullScreenMode == FullScreenMode.Windowed && !pendingFullscreenState.HasValue &&
+            Screen.width >= MinTrackedWindowWidth && Screen.height >= MinTrackedWindowHeight)
+        {
+            savedWindowWidth = Screen.width;
+            savedWindowHeight = Screen.height;
+        }
+
+        if (Screen.width != lastObservedScreenW || Screen.height != lastObservedScreenH ||
+            Screen.fullScreenMode != lastObservedFullScreenMode)
+        {
+            lastObservedScreenW = Screen.width;
+            lastObservedScreenH = Screen.height;
+            lastObservedFullScreenMode = Screen.fullScreenMode;
+            view?.RefreshFullscreenButtonVisual();
+            view?.UpdateLayout(forceSync: true);
+        }
+
+        var kb = Keyboard.current;
+        if (kb == null || IsTypingInInputField()) return;
+        bool f11 = kb.f11Key.wasPressedThisFrame;
+        bool altHeld = kb.leftAltKey.isPressed || kb.rightAltKey.isPressed;
+        bool altEnter = altHeld && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame);
+        if (f11 || altEnter)
+            ToggleFullscreen();
+    }
 
     bool cameraEnabled;
 

@@ -47,6 +47,8 @@ public sealed partial class SimulationView
     bool characterSelectLocked, characterSelectOverlayMode;
     RectTransform activeSidePanel;
     Vector2 layoutSize;
+    int lastScreenWidth, lastScreenHeight;
+    FullScreenMode lastFullScreenMode;
     public UnityEngine.Rect CameraViewport { get; private set; } = MapCamera.FullViewport;
     public bool UsesLearning { get; private set; } = true;
     public LearningMethod Learning { get; private set; } = LearningMethod.Dqn;
@@ -257,6 +259,12 @@ public sealed partial class SimulationView
 
         search = SectionBlock(form, "일반 탐색 알고리즘");
         searches = Choices(search, SearchNames, index => { Search = (SearchMethod)index; Paint(searches, index); }, segmented: true);
+
+        var navSettingsActions = Group(form, "Navigation settings actions");
+        var navActionsLayout = navSettingsActions.GetComponent<VerticalLayoutGroup>();
+        navActionsLayout.spacing = 7;
+        navActionsLayout.padding = new RectOffset(0, 0, 0, 4);
+        BuildNavigationSettingsActions(navSettingsActions, app);
 
         var runOptBlock = SectionBlock(form, "실행 및 모델 관리");
         openModel = MakeButton(runOptBlock, "저장된 DQN 시연 열기", app.OpenSavedDqn);
@@ -522,6 +530,8 @@ public sealed partial class SimulationView
         search.gameObject.SetActive(!UsesLearning);
         openModel.gameObject.SetActive(UsesLearning && Learning == LearningMethod.Dqn);
         network.gameObject.SetActive(Learning != LearningMethod.QLearning);
+        if (navRecommendBtn != null)
+            navRecommendBtn.gameObject.SetActive(UsesLearning);
         epsilon.gameObject.SetActive(true);
         navRandomGroup.gameObject.SetActive(!Manual);
         manual.gameObject.SetActive(Manual);
@@ -667,20 +677,39 @@ public sealed partial class SimulationView
         return rect;
     }
 
-    public void UpdateLayout()
+    public void UpdateLayout(bool forceSync = false)
     {
         Vector2 size = root.rect.size;
         if (size.x <= 0f || size.y <= 0f) return;
 
-        if (layoutSize != size)
+        bool screenChanged = forceSync ||
+            Screen.width != lastScreenWidth || Screen.height != lastScreenHeight ||
+            Screen.fullScreenMode != lastFullScreenMode;
+        if (layoutSize != size || screenChanged)
         {
             layoutSize = size;
-            var panelEnd = new Vector2(Mathf.Clamp(size.x * .31f, 396f, 500f) / size.x, 1f);
+            lastScreenWidth = Screen.width;
+            lastScreenHeight = Screen.height;
+            lastFullScreenMode = Screen.fullScreenMode;
+
+            // 좁은 창에서도 3D 뷰포트 공간을 충분히 확보하면서 좌측 설정 패널 너비를 반응형으로 조정
+            float maxPanelW = Mathf.Max(280f, size.x * .62f);
+            float panelW = Mathf.Clamp(size.x * .31f, Mathf.Min(396f, maxPanelW), Mathf.Min(500f, maxPanelW));
+            var panelEnd = new Vector2(panelW / size.x, 1f);
             settings.anchorMax = run.anchorMax = motorPanel.anchorMax = panelEnd;
-            tooltip.Hide();
-            PositionCameraControls();
+            tooltip?.Hide();
+            PositionCameraControls(forceViewportSync: screenChanged);
             foreach (var (frame, _, width) in centeredCards)
                 frame.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, Mathf.Min(width, size.x - 24f));
+
+            if (activeSidePanel != null && activeSidePanel.gameObject.activeInHierarchy)
+                RebuildLayout(activeSidePanel);
+            if (IsLeaderboardOpen)
+            {
+                RebuildLayout(leaderboardWindow);
+                RebuildLayout(leaderboardListContent);
+            }
+            RefreshFullscreenButtonVisual();
         }
 
         if (characterSelect.gameObject.activeSelf)
@@ -706,28 +735,32 @@ public sealed partial class SimulationView
         previewSize.minHeight = previewSize.preferredHeight = height;
     }
 
-    void PositionCameraControls()
+    void PositionCameraControls(bool forceViewportSync = false)
     {
         if (layoutSize.x <= 0f) return;
+        PositionTopRightButtons();
+
         var viewport = MapCamera.FullViewport;
         if (activeSidePanel != null && !PanelCollapsed)
         {
             float left = activeSidePanel.anchorMax.x;
             viewport = new UnityEngine.Rect(left, 0f, 1f - left, 1f);
         }
-        if (CameraViewport != viewport)
+        if (CameraViewport != viewport || forceViewportSync)
         {
             CameraViewport = viewport;
             app.SyncCameraViewport(viewport);
         }
 
-        // 좌측 경계(패널 또는 '창 열기' 버튼)와 우측 트로피 버튼 사이 안전 영역 계산
+        // 좌측 경계(패널 또는 '창 열기' 버튼)와 우측 상단 버튼 행(전체화면·트로피) 사이 안전 영역 계산
+        bool trophyVisible = trophyButton != null && trophyButton.gameObject.activeSelf;
+        float topRightReserved = trophyVisible ? 114f : 66f; // 트로피(14+40)+간격(8)+전체화면(40)+여백(12)
         float viewLeftX = viewport.xMin * layoutSize.x;
         float viewCenterX = viewport.center.x * layoutSize.x;
         bool hasReopen = activeSidePanel != null && PanelCollapsed;
         float camSafeLeft = hasReopen ? 140f : (viewLeftX + 12f);
-        float camSafeRight = layoutSize.x - 66f; // 우측 트로피(14 + 40) + 12px 여백
-        float camSafeWidth = Mathf.Max(220f, camSafeRight - camSafeLeft);
+        float camSafeRight = layoutSize.x - topRightReserved;
+        float camSafeWidth = Mathf.Max(120f, camSafeRight - camSafeLeft);
         float camW = Mathf.Min(408f, camSafeWidth);
         float camCenterX = Mathf.Clamp(viewCenterX, camSafeLeft + camW * .5f, Mathf.Max(camSafeLeft + camW * .5f, camSafeRight - camW * .5f));
         PlaceTopControlPx(cameraToolbar, camCenterX, camW, 38f, 12f);
@@ -739,7 +772,7 @@ public sealed partial class SimulationView
             : (layoutSize.x - 14f);
         if (hudSafeRight - hudSafeLeft < 240f)
             hudSafeRight = layoutSize.x - 14f;
-        float hudW = Mathf.Min(440f, Mathf.Max(240f, hudSafeRight - hudSafeLeft));
+        float hudW = Mathf.Min(440f, Mathf.Max(220f, hudSafeRight - hudSafeLeft));
         float hudCenterX = Mathf.Clamp(viewCenterX, hudSafeLeft + hudW * .5f, Mathf.Max(hudSafeLeft + hudW * .5f, hudSafeRight - hudW * .5f));
         PlaceTopControlPx(topHud, hudCenterX, hudW, 48f, 60f);
 
@@ -770,8 +803,9 @@ public sealed partial class SimulationView
         if (topHud != null) topHud.SetAsLastSibling();
         if (reopenPanel != null) reopenPanel.transform.SetAsLastSibling();
 
-        // 3. 비차단 리더보드 플로팅 창 & 우측 상단 트로피 버튼
+        // 3. 비차단 리더보드 플로팅 창 & 우측 상단 버튼 행(전체화면·트로피)
         if (leaderboardWindow != null) leaderboardWindow.SetAsLastSibling();
+        if (fullscreenButton != null) fullscreenButton.transform.SetAsLastSibling();
         if (trophyButton != null) trophyButton.transform.SetAsLastSibling();
 
         // 4. 학습 · 길찾기 · 코스 결과 모달
@@ -781,7 +815,11 @@ public sealed partial class SimulationView
 
         // 5. 모델 목록 · 캐릭터 오버레이 · 이름 입력 · 저장 확인 모달
         if (modelListModal != null) modelListModal.SetAsLastSibling();
-        if (characterSelectOverlayMode && characterSelect != null) characterSelect.SetAsLastSibling();
+        if (characterSelectOverlayMode && characterSelect != null)
+        {
+            characterSelect.SetAsLastSibling();
+            if (fullscreenButton != null) fullscreenButton.transform.SetAsLastSibling();
+        }
         if (nameInputModal != null) nameInputModal.SetAsLastSibling();
         if (modal != null) modal.SetAsLastSibling();
 

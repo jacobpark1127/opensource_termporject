@@ -330,19 +330,7 @@ public sealed partial class SimulationView
         var storage = Row(initBlock, 6);
         MakeButton(storage, "설정 저장", motor.SaveSettings);
         MakeButton(storage, "설정 불러오기", motor.LoadSettings);
-
-        var demoBlock = SectionBlock(motorPractice, "시연에서 사용할 버전",
-            titleTooltip: "시연 실행 시 내장된 최적화 동작(기본 추천 버전)을 쓸지, 직접 학습해 저장한 AI 모델(사용자 학습 버전)을 쓸지 고릅니다.");
-        motorSources = Choices(demoBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
-        {
-            SetMotorDemoSource((MotorSource)index);
-        }, segmented: true);
-        Paint(motorSources, 0);
-        motorSelectedModelLabel = Label(demoBlock, "선택된 걷기 모델: 기본 추천 버전", 12, 0, muted);
-        motorPickModelBtn = MakeButton(demoBlock, "저장된 모델 목록에서 불러오기", () => OpenMotorModelPicker(previousMotorTask ?? MotorTask.Walk, forCourse: false), false, 32);
-        motorPickModelBtn.gameObject.SetActive(false);
-        Label(demoBlock, "기본 추천 버전은 내장 최적화 관절 동작으로 바로 실행되며, 사용자 학습 버전은 직접 학습해 저장한 모델을 사용합니다.", 12, 0, muted);
-        MakeButton(demoBlock, "추천값 불러오기", () =>
+        MakeButton(initBlock, "추천값 불러오기", () =>
         {
             MotorTask kind = previousMotorTask ?? MotorTask.Walk;
             Confirm("현재 캐릭터에 맞는 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 추천 신경망 초기값이 '직접 입력' 칸에 자동 채워집니다.",
@@ -355,6 +343,18 @@ public sealed partial class SimulationView
                     MotorStatus("추천 설정값과 추천 초기값을 '직접 입력'에 적용했습니다.", "");
                 });
         });
+
+        var demoBlock = SectionBlock(motorPractice, "시연에서 사용할 버전",
+            titleTooltip: "시연 실행 시 내장된 최적화 동작(기본 추천 버전)을 쓸지, 직접 학습해 저장한 AI 모델(사용자 학습 버전)을 쓸지 고릅니다.");
+        motorSources = Choices(demoBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
+        {
+            SetMotorDemoSource((MotorSource)index);
+        }, segmented: true);
+        Paint(motorSources, 0);
+        motorSelectedModelLabel = Label(demoBlock, "선택된 걷기 모델: 기본 추천 버전", 12, 0, muted);
+        motorPickModelBtn = MakeButton(demoBlock, "저장된 모델 목록에서 불러오기", () => OpenMotorModelPicker(previousMotorTask ?? MotorTask.Walk, forCourse: false), false, 32);
+        motorPickModelBtn.gameObject.SetActive(false);
+        Label(demoBlock, "기본 추천 버전은 내장 최적화 관절 동작으로 바로 실행되며, 사용자 학습 버전은 직접 학습해 저장한 모델을 사용합니다.", 12, 0, muted);
 
         // ---- 최종 장애물 달리기 전용 주행 설정 ----
         motorCourse = Group(content, "Course settings");
@@ -1181,6 +1181,10 @@ public sealed partial class SimulationView
         bool allowTrophy = active != home && !showCharSelect;
         if (trophyButton != null)
             trophyButton.gameObject.SetActive(allowTrophy);
+        if (fullscreenButton != null)
+            fullscreenButton.gameObject.SetActive(true);
+        PositionTopRightButtons();
+        RefreshFullscreenButtonVisual();
         if (!allowTrophy && leaderboardWindow != null)
         {
             leaderboardOpen = false;
@@ -1506,6 +1510,21 @@ public sealed partial class SimulationView
     static readonly string[] NavigationFields =
         { "goal", "collision", "move", "episodes", "steps", "rate", "epsilon", "minimum", "decay", "speed" };
     Button[] navigationDrive;
+    Button navRecommendBtn;
+
+    void BuildNavigationSettingsActions(RectTransform panel, SimulationApp app)
+    {
+        var files = Row(panel, 6);
+        MakeButton(files, "설정 저장", app.SaveNavigationSettings);
+        MakeButton(files, "설정 불러오기", app.LoadNavigationSettings);
+        navRecommendBtn = MakeButton(panel, "추천값 불러오기", () =>
+        {
+            string msg = Learning == LearningMethod.QLearning
+                ? $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경됩니다."
+                : $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 추천 신경망 초기값이 '직접 입력' 칸에 자동 채워집니다.";
+            Confirm(msg, "적용", "취소", ApplyNavigationRecommendations);
+        });
+    }
 
     void BuildNavigationFeatures(RectTransform panel, SimulationApp app)
     {
@@ -1517,16 +1536,6 @@ public sealed partial class SimulationView
             Paint(navigationDrive, index);
         }, segmented: true);
         Paint(navigationDrive, 0);
-        var files = Row(panel, 6);
-        MakeButton(files, "설정 저장", app.SaveNavigationSettings);
-        MakeButton(files, "설정 불러오기", app.LoadNavigationSettings);
-        MakeButton(panel, "추천값 불러오기", () =>
-        {
-            string msg = Learning == LearningMethod.QLearning
-                ? $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경됩니다."
-                : $"{LearningNames[(int)Learning]} 전용 추천 설정값을 적용하시겠습니까?\n현재 입력한 설정값은 추천값으로 변경되며, 추천 신경망 초기값이 '직접 입력' 칸에 자동 채워집니다.";
-            Confirm(msg, "적용", "취소", ApplyNavigationRecommendations);
-        });
     }
 
     void ApplyNavigationRecommendations()

@@ -42,7 +42,7 @@ public static class UiKit
     public static readonly Color HelpBg = new Color(.212f, .239f, .282f, 1f);
     public static readonly Color HelpHover = Accent;
 
-    static Sprite panelSprite, pillSprite, borderSprite, glowBorderSprite, pillBorderSprite, circleSprite, trophySprite;
+    static Sprite panelSprite, pillSprite, borderSprite, glowBorderSprite, pillBorderSprite, circleSprite, trophySprite, fullscreenEnterSprite, fullscreenExitSprite;
 
     public static Sprite PanelSprite => panelSprite != null ? panelSprite : (panelSprite = CreateRoundedSprite(64, 7, 0f, false));
     public static Sprite PillSprite => pillSprite != null ? pillSprite : (pillSprite = CreateRoundedSprite(64, 9, 0f, false));
@@ -51,6 +51,8 @@ public static class UiKit
     public static Sprite PillBorderSprite => pillBorderSprite != null ? pillBorderSprite : (pillBorderSprite = CreateRoundedSprite(64, 9, 1.25f, true));
     public static Sprite CircleSprite => circleSprite != null ? circleSprite : (circleSprite = CreateCircleSprite(64));
     public static Sprite TrophySprite => trophySprite != null ? trophySprite : (trophySprite = CreateTrophySprite(64));
+    public static Sprite FullscreenEnterSprite => fullscreenEnterSprite != null ? fullscreenEnterSprite : (fullscreenEnterSprite = CreateFullscreenSprite(64, expand: true));
+    public static Sprite FullscreenExitSprite => fullscreenExitSprite != null ? fullscreenExitSprite : (fullscreenExitSprite = CreateFullscreenSprite(64, expand: false));
 
     static Sprite CreateRoundedSprite(int size, int radius, float thickness, bool hollow)
     {
@@ -175,6 +177,59 @@ public static class UiKit
             d = Mathf.Min(d, collarDist);
             d = Mathf.Min(d, baseDist);
 
+            float aa = 2.0f / size;
+            float alpha = Mathf.Clamp01((aa * .65f - d) / (aa * 1.3f));
+            pixels[py * size + px] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+        }
+
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        var sp = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(.5f, .5f), 100f);
+        sp.hideFlags = HideFlags.HideAndDontSave;
+        return sp;
+    }
+
+    // 안티앨리어싱된 고해상도 절차적 전체화면 / 창 복원 아이콘 스프라이트(우측 상단 디스플레이 전환 버튼용)
+    static Sprite CreateFullscreenSprite(int size, bool expand)
+    {
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+        var pixels = new Color32[size * size];
+
+        static float SdRoundBox(float x, float y, float cx, float cy, float hw, float hh, float r)
+        {
+            float dx = Mathf.Abs(x - cx) - (hw - r);
+            float dy = Mathf.Abs(y - cy) - (hh - r);
+            float ox = Mathf.Max(dx, 0f), oy = Mathf.Max(dy, 0f);
+            return Mathf.Sqrt(ox * ox + oy * oy) + Mathf.Min(Mathf.Max(dx, dy), 0f) - r;
+        }
+
+        for (int py = 0; py < size; py++)
+        for (int px = 0; px < size; px++)
+        {
+            // 4방 대칭 정규화 좌표 [0, 1]
+            float ax = Mathf.Abs(((px + .5f) / size) * 2f - 1f);
+            float ay = Mathf.Abs(((py + .5f) / size) * 2f - 1f);
+
+            float hBar, vBar;
+            if (expand)
+            {
+                // 바깥쪽 4개 모서리 브래킷 (전체화면 전환)
+                hBar = SdRoundBox(ax, ay, 0.45f, 0.615f, 0.23f, 0.068f, 0.025f);
+                vBar = SdRoundBox(ax, ay, 0.615f, 0.45f, 0.068f, 0.23f, 0.025f);
+            }
+            else
+            {
+                // 안쪽을 향하는 4개 모서리 브래킷 (창 모드 복원)
+                hBar = SdRoundBox(ax, ay, 0.45f, 0.285f, 0.23f, 0.068f, 0.025f);
+                vBar = SdRoundBox(ax, ay, 0.285f, 0.45f, 0.068f, 0.23f, 0.025f);
+            }
+
+            float d = Mathf.Min(hBar, vBar);
             float aa = 2.0f / size;
             float alpha = Mathf.Clamp01((aa * .65f - d) / (aa * 1.3f));
             pixels[py * size + px] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
@@ -501,7 +556,7 @@ public sealed class TooltipController : MonoBehaviour
         boxRect.gameObject.SetActive(false);
     }
 
-    public void Show(string title, string body, RectTransform anchor)
+    public void Show(string title, string body, RectTransform anchor, bool preferBelow = false)
     {
         if (boxRect == null || canvasRect == null || anchor == null) return;
         var cr = canvasRect.rect;
@@ -547,7 +602,13 @@ public sealed class TooltipController : MonoBehaviour
         float aboveSpace = (cr.yMax - pad) - (aMaxY + gap);
 
         float x, y;
-        if (rightSpace >= width)
+        if (preferBelow && belowSpace >= height)
+        {
+            // 상단 우측 버튼 행(전체화면·트로피 등)용: 버튼 행 아래쪽에 여백을 두고 우측 정렬해 인접 버튼과 겹치지 않게 배치
+            x = Mathf.Clamp(aMaxX - width, minX, maxX);
+            y = aMinY - gap;
+        }
+        else if (rightSpace >= width)
         {
             // 오른쪽 공간 충분: 트리거 오른쪽에 여백을 두고 배치 (상단/하단 경계 시 세로 클램프해도 트리거와 겹치지 않음)
             x = aMaxX + gap;
@@ -555,7 +616,7 @@ public sealed class TooltipController : MonoBehaviour
         }
         else if (leftSpace >= width)
         {
-            // 오른쪽 공간 부족(예: 우측 상단 트로피 버튼): 트리거 왼쪽으로 자동 반전 배치
+            // 오른쪽 공간 부족(예: 우측 상단 버튼): 트리거 왼쪽으로 자동 반전 배치
             x = aMinX - gap - width;
             y = Mathf.Clamp(aMaxY + 4f, minY, maxY);
         }
@@ -601,17 +662,25 @@ public sealed class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPoint
     string title, body;
     Image badgeImage;
     Func<bool> shouldShow;
+    bool preferBelow;
 
     public string Title => title;
     public string Body => body;
 
-    public void Bind(TooltipController controller, string title, string body, Image badgeImage, Func<bool> shouldShow = null)
+    public void Bind(TooltipController controller, string title, string body, Image badgeImage, Func<bool> shouldShow = null, bool preferBelow = false)
     {
         this.controller = controller;
         this.title = title;
         this.body = body;
         this.badgeImage = badgeImage;
         this.shouldShow = shouldShow;
+        this.preferBelow = preferBelow;
+    }
+
+    public void SetContent(string title, string body)
+    {
+        this.title = title;
+        this.body = body;
     }
 
     public void OnPointerEnter(PointerEventData eventData)
@@ -622,7 +691,7 @@ public sealed class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPoint
             return;
         }
         if (badgeImage != null) badgeImage.color = UiKit.HelpHover;
-        controller?.Show(title, body, (RectTransform)transform);
+        controller?.Show(title, body, (RectTransform)transform, preferBelow);
     }
 
     public void OnPointerExit(PointerEventData eventData)
