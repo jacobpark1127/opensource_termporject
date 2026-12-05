@@ -452,18 +452,37 @@ public static class ModelLibrary
             idx.entries.RemoveAll(e => e.id == entry.id);
             SaveIndex(idx);
 
-            // 해당 카테고리/캐릭터의 마지막 모델까지 삭제했다면 미러링된 단일 호환 파일도 함께 정리한다.
+            // 삭제 후 남은 최신 모델이 있으면 단일 호환 파일도 동기화하고, 없으면 함께 정리한다.
             if (entry.category == ModelCategory.Navigation)
             {
-                if (!idx.entries.Any(e => e.category == ModelCategory.Navigation))
+                var nextNav = idx.entries.FirstOrDefault(e => e.category == ModelCategory.Navigation);
+                if (nextNav == null)
                     DeleteRelative("navigation-model");
+                else
+                {
+                    try
+                    {
+                        var remaining = LoadNavigationModel(nextNav);
+                        DataFiles.Save("navigation-model", remaining);
+                    }
+                    catch { DeleteRelative("navigation-model"); }
+                }
             }
             else
             {
-                if (!idx.entries.Any(e => e.category == entry.category && e.character == entry.character))
+                MotorTask t = entry.category == ModelCategory.Walk ? MotorTask.Walk : MotorTask.Jump;
+                string legacyName = LegacyMotorFileName(t, entry.character);
+                var nextMotor = idx.entries.FirstOrDefault(e => e.category == entry.category && e.character == entry.character);
+                if (nextMotor == null)
+                    DeleteRelative(legacyName);
+                else
                 {
-                    MotorTask t = entry.category == ModelCategory.Walk ? MotorTask.Walk : MotorTask.Jump;
-                    DeleteRelative(LegacyMotorFileName(t, entry.character));
+                    try
+                    {
+                        var remaining = LoadMotorModel(nextMotor, t, entry.character);
+                        DataFiles.Save(legacyName, remaining);
+                    }
+                    catch { DeleteRelative(legacyName); }
                 }
             }
         }

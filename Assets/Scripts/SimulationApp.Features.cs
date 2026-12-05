@@ -177,7 +177,22 @@ public sealed partial class SimulationApp
     {
         try
         {
-            model = latestNavigation ?? DataFiles.Load<NavigationModel>("navigation-model");
+            model = latestNavigation;
+            if (model == null)
+            {
+                var saved = ModelLibrary.ListNavigationModels();
+                if (saved.Count > 0)
+                {
+                    model = ModelLibrary.LoadNavigationModel(saved[0]);
+                    latestNavigation = model;
+                    selectedNavigationModelName = saved[0].name;
+                }
+                else
+                {
+                    model = DataFiles.Load<NavigationModel>("navigation-model");
+                    latestNavigation = model;
+                }
+            }
             model.Validate();
             message = "";
             return true;

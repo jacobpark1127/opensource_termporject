@@ -785,7 +785,20 @@ public sealed class MotorSimulation : MonoBehaviour
     MotorModel GetModel(MotorTask kind)
     {
         var ch = CurrentChar;
-        var model = models[(int)ch, (int)kind] ?? DataFiles.Load<MotorModel>(ModelName(kind, ch));
+        var model = models[(int)ch, (int)kind];
+        if (model == null)
+        {
+            var saved = ModelLibrary.ListMotorModels(kind, ch);
+            if (saved.Count > 0)
+            {
+                model = ModelLibrary.LoadMotorModel(saved[0], kind, ch);
+                selectedModelNames[(int)ch, (int)kind] = saved[0].name;
+            }
+            else
+            {
+                model = DataFiles.Load<MotorModel>(ModelName(kind, ch));
+            }
+        }
         if (!model.Compatible(kind, ch))
             throw new InvalidOperationException($"현재 캐릭터({(ch == CharacterKind.Human ? "사람" : "테크뇽")})·관절 구조와 일치하는 모델이 아닙니다.");
         models[(int)ch, (int)kind] = model;
