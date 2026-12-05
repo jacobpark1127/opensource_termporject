@@ -5,6 +5,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+using System.Text;
+#endif
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -73,6 +77,7 @@ public sealed partial class SimulationApp : MonoBehaviour
     const int DefaultWindowHeight = 900;
     const int MinTrackedWindowWidth = 640;
     const int MinTrackedWindowHeight = 480;
+    public const string AppWindowTitle = "테크뇽 AI 학습 시뮬레이터";
     int savedWindowWidth = DefaultWindowWidth;
     int savedWindowHeight = DefaultWindowHeight;
     int lastObservedScreenW, lastObservedScreenH;
@@ -152,6 +157,7 @@ public sealed partial class SimulationApp : MonoBehaviour
 
     void InitializeDisplayWindow()
     {
+        ApplyAppWindowTitle();
         GetNativeDisplaySize(out int dispW, out int dispH);
         int maxW = Mathf.Max(800, dispW - 80);
         int maxH = Mathf.Max(600, dispH - 100);
@@ -167,11 +173,63 @@ public sealed partial class SimulationApp : MonoBehaviour
                 savedWindowWidth = Screen.width;
                 savedWindowHeight = Screen.height;
             }
+            ApplyAppWindowTitle();
         }
 
         lastObservedScreenW = Screen.width;
         lastObservedScreenH = Screen.height;
         lastObservedFullScreenMode = Screen.fullScreenMode;
+    }
+
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetWindowTextW(IntPtr hWnd, string lpString);
+
+    [DllImport("kernel32.dll")]
+    static extern uint GetCurrentProcessId();
+#endif
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
+    static void ApplyAppWindowTitleOnBoot() => ApplyAppWindowTitle();
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    static void ApplyAppWindowTitleBeforeScene() => ApplyAppWindowTitle();
+
+    static void ApplyAppWindowTitle()
+    {
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        if (Application.isBatchMode) return;
+        uint pid = GetCurrentProcessId();
+        var classBuf = new StringBuilder(64);
+        var titleBuf = new StringBuilder(128);
+        EnumWindows((hWnd, _) =>
+        {
+            GetWindowThreadProcessId(hWnd, out uint wndPid);
+            if (wndPid != pid) return true;
+            classBuf.Clear();
+            GetClassNameW(hWnd, classBuf, classBuf.Capacity);
+            if (!classBuf.ToString().StartsWith("UnityWndClass", StringComparison.Ordinal)) return true;
+            titleBuf.Clear();
+            GetWindowTextW(hWnd, titleBuf, titleBuf.Capacity);
+            if (titleBuf.ToString() != AppWindowTitle)
+                SetWindowTextW(hWnd, AppWindowTitle);
+            return true;
+        }, IntPtr.Zero);
+#endif
     }
 
     public void ToggleFullscreen() => SetFullscreen(!IsFullscreen);
@@ -214,10 +272,14 @@ public sealed partial class SimulationApp : MonoBehaviour
 
         view?.RefreshFullscreenButtonVisual();
         view?.UpdateLayout(forceSync: true);
+        ApplyAppWindowTitle();
     }
 
     void HandleDisplayShortcutsAndResize()
     {
+        if (Time.unscaledTime < 3f)
+            ApplyAppWindowTitle();
+
         if (pendingFullscreenState.HasValue)
         {
             bool actualFull = Screen.fullScreenMode != FullScreenMode.Windowed;
@@ -225,6 +287,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             {
                 pendingFullscreenState = null;
                 view?.RefreshFullscreenButtonVisual();
+                ApplyAppWindowTitle();
             }
         }
 
@@ -243,6 +306,7 @@ public sealed partial class SimulationApp : MonoBehaviour
             lastObservedFullScreenMode = Screen.fullScreenMode;
             view?.RefreshFullscreenButtonVisual();
             view?.UpdateLayout(forceSync: true);
+            ApplyAppWindowTitle();
         }
 
         var kb = Keyboard.current;
