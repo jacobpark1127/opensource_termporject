@@ -115,3 +115,6 @@ InitTestScene*.unity*
 
 # Local unpacked Windows player
 /WindowsBuild/
+
+# Standalone Windows release EXE (distributed via GitHub Releases)
+/Technyong-Windows-x64.exe
