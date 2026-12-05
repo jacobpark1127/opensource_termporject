@@ -23,7 +23,16 @@ public sealed partial class SimulationApp
             if (!string.IsNullOrEmpty(selectedNavigationModelName)) return selectedNavigationModelName;
             if (latestNavigation != null) return $"최근 학습 ({SimulationView.LearningNames[(int)latestNavigation.method]})";
             var saved = ModelLibrary.ListNavigationModels();
-            return saved.Count > 0 ? saved[0].name : "저장된 모델 없음";
+            return saved.Count > 0 ? saved[0].name : "없음";
+        }
+    }
+
+    public void OnSavedNavigationModelDeleted(string deletedName)
+    {
+        if (string.Equals(selectedNavigationModelName, deletedName, StringComparison.OrdinalIgnoreCase))
+        {
+            selectedNavigationModelName = null;
+            latestNavigation = null;
         }
     }
 
@@ -49,6 +58,7 @@ public sealed partial class SimulationApp
             if (motor.Active) motor.ApplyCharacterKind(kind);
         }
         view?.RefreshCharacterBadge(kind);
+        view?.RefreshSelectedModelLabels();
     }
 
     public void SyncCameraViewport(Rect viewport)

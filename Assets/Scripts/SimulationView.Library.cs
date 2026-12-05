@@ -23,8 +23,9 @@ public sealed partial class SimulationView
     Text leaderboardStatusText;
     bool leaderboardOpen;
 
-    // 설정창 현재 선택 모델 라벨
+    // 설정창 현재 선택 모델 라벨 및 선택 버튼
     Text motorSelectedModelLabel, courseWalkModelLabel, courseJumpModelLabel, courseNavModelLabel;
+    Button motorPickModelBtn, courseWalkPickBtn, courseJumpPickBtn;
     RectTransform courseLearnedAiGroup;
     Button courseResLeaderboardBtn;
 
@@ -270,6 +271,7 @@ public sealed partial class SimulationView
                 onDelete: entry =>
                 {
                     ModelLibrary.DeleteModelEntry(entry);
+                    motor.OnSavedModelDeleted(kind, app.CurrentCharacter, entry.name);
                     modelListStatus.text = $"'{entry.name}' 모델을 삭제했습니다.";
                     modelListStatus.color = muted;
                     RefreshSelectedModelLabels();
@@ -311,6 +313,7 @@ public sealed partial class SimulationView
                 onDelete: entry =>
                 {
                     ModelLibrary.DeleteModelEntry(entry);
+                    app.OnSavedNavigationModelDeleted(entry.name);
                     modelListStatus.text = $"'{entry.name}' 모델을 삭제했습니다.";
                     modelListStatus.color = muted;
                     RefreshSelectedModelLabels();
@@ -393,17 +396,47 @@ public sealed partial class SimulationView
     public void RefreshSelectedModelLabels()
     {
         if (motor == null || app == null) return;
+
+        // 걷기 · 점프 학습 화면 시연 버전 동기화
+        bool motorLearned = MotorDemoSource == MotorSource.Learned;
         if (motorSelectedModelLabel != null)
         {
             var kind = previousMotorTask ?? motor.CurrentTask;
-            motorSelectedModelLabel.text = $"선택된 모델: {motor.SelectedMotorModelLabel(kind)}";
+            string kindTxt = kind == MotorTask.Walk ? "걷기" : "점프";
+            motorSelectedModelLabel.text = motorLearned
+                ? $"선택된 {kindTxt} 모델: {motor.SelectedMotorModelLabel(kind)}"
+                : $"선택된 {kindTxt} 모델: 기본 추천 버전";
         }
+        if (motorPickModelBtn != null)
+            motorPickModelBtn.gameObject.SetActive(motorLearned);
+
+        // 최종 장애물 달리기: 걷기 방식 동기화
+        bool walkLearned = CourseWalkSource == MotorSource.Learned;
         if (courseWalkModelLabel != null)
-            courseWalkModelLabel.text = $"선택된 걷기 모델: {motor.SelectedMotorModelLabel(MotorTask.Walk)}";
+            courseWalkModelLabel.text = walkLearned
+                ? $"선택된 걷기 모델: {motor.SelectedMotorModelLabel(MotorTask.Walk)}"
+                : "선택된 걷기 모델: 기본 추천 버전";
+        if (courseWalkPickBtn != null)
+            courseWalkPickBtn.gameObject.SetActive(walkLearned);
+
+        // 최종 장애물 달리기: 점프 방식 동기화
+        bool jumpLearned = CourseJumpSource == MotorSource.Learned;
         if (courseJumpModelLabel != null)
-            courseJumpModelLabel.text = $"선택된 점프 모델: {motor.SelectedMotorModelLabel(MotorTask.Jump)}";
-        if (courseNavModelLabel != null)
-            courseNavModelLabel.text = $"선택된 길찾기 AI: {app.SelectedNavigationModelLabel}";
+            courseJumpModelLabel.text = jumpLearned
+                ? $"선택된 점프 모델: {motor.SelectedMotorModelLabel(MotorTask.Jump)}"
+                : "선택된 점프 모델: 기본 추천 버전";
+        if (courseJumpPickBtn != null)
+            courseJumpPickBtn.gameObject.SetActive(jumpLearned);
+
+        // 최종 장애물 달리기: 길찾기 방식 동기화 (사용자 AI 선택 시에만 노출)
+        bool navLearned = CourseNavigationMode == CourseNavMode.LearnedAi;
+        if (courseLearnedAiGroup != null)
+            courseLearnedAiGroup.gameObject.SetActive(navLearned);
+        if (courseNavModelLabel != null && navLearned)
+            courseNavModelLabel.text = $"선택된 길찾기 모델: {app.SelectedNavigationModelLabel}";
+
+        if (motorScrollContent != null && motorPanel != null && motorPanel.gameObject.activeInHierarchy)
+            RebuildLayout(motorScrollContent);
     }
 
     // ==================== 3. 우측 상단 트로피 버튼 & 비차단 플로팅 리더보드 ====================

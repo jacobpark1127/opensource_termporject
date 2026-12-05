@@ -335,12 +335,12 @@ public sealed partial class SimulationView
             titleTooltip: "시연 실행 시 내장된 최적화 동작(기본 추천 버전)을 쓸지, 직접 학습해 저장한 AI 모델(사용자 학습 버전)을 쓸지 고릅니다.");
         motorSources = Choices(demoBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
         {
-            MotorDemoSource = (MotorSource)index;
-            Paint(motorSources, index);
+            SetMotorDemoSource((MotorSource)index);
         }, segmented: true);
         Paint(motorSources, 0);
-        motorSelectedModelLabel = Label(demoBlock, "선택된 모델: 저장된 모델 없음", 12, 0, muted);
-        MakeButton(demoBlock, "저장된 모델 목록에서 불러오기", () => OpenMotorModelPicker(previousMotorTask ?? MotorTask.Walk, forCourse: false), false, 32);
+        motorSelectedModelLabel = Label(demoBlock, "선택된 걷기 모델: 기본 추천 버전", 12, 0, muted);
+        motorPickModelBtn = MakeButton(demoBlock, "저장된 모델 목록에서 불러오기", () => OpenMotorModelPicker(previousMotorTask ?? MotorTask.Walk, forCourse: false), false, 32);
+        motorPickModelBtn.gameObject.SetActive(false);
         Label(demoBlock, "기본 추천 버전은 내장 최적화 관절 동작으로 바로 실행되며, 사용자 학습 버전은 직접 학습해 저장한 모델을 사용합니다.", 12, 0, muted);
         MakeButton(demoBlock, "추천값 불러오기", () =>
         {
@@ -362,28 +362,26 @@ public sealed partial class SimulationView
         Label(cWalkBlock, "걷기 방식", 13, 18, muted);
         walkSources = Choices(cWalkBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
         {
-            CourseWalkSource = (MotorSource)index;
-            Paint(walkSources, index);
+            SetCourseWalkSource((MotorSource)index);
         }, segmented: true);
-        courseWalkModelLabel = Label(cWalkBlock, "선택된 걷기 모델: 저장된 모델 없음", 11, 0, muted);
-        MakeButton(cWalkBlock, "저장된 걷기 모델 선택", () => OpenMotorModelPicker(MotorTask.Walk, forCourse: true), false, 30);
+        courseWalkModelLabel = Label(cWalkBlock, "선택된 걷기 모델: 기본 추천 버전", 11, 0, muted);
+        courseWalkPickBtn = MakeButton(cWalkBlock, "저장된 걷기 모델 선택", () => OpenMotorModelPicker(MotorTask.Walk, forCourse: true), false, 30);
+        courseWalkPickBtn.gameObject.SetActive(false);
 
         Label(cWalkBlock, "점프 방식", 13, 18, muted);
         jumpSources = Choices(cWalkBlock, new[] { "기본 추천 버전", "사용자 학습 버전" }, index =>
         {
-            CourseJumpSource = (MotorSource)index;
-            Paint(jumpSources, index);
+            SetCourseJumpSource((MotorSource)index);
         }, segmented: true);
-        courseJumpModelLabel = Label(cWalkBlock, "선택된 점프 모델: 저장된 모델 없음", 11, 0, muted);
-        MakeButton(cWalkBlock, "저장된 점프 모델 선택", () => OpenMotorModelPicker(MotorTask.Jump, forCourse: true), false, 30);
+        courseJumpModelLabel = Label(cWalkBlock, "선택된 점프 모델: 기본 추천 버전", 11, 0, muted);
+        courseJumpPickBtn = MakeButton(cWalkBlock, "저장된 점프 모델 선택", () => OpenMotorModelPicker(MotorTask.Jump, forCourse: true), false, 30);
+        courseJumpPickBtn.gameObject.SetActive(false);
 
         var cNavBlock = SectionBlock(motorCourse, "길찾기 방식",
             titleTooltip: "일반 탐색(A* 등), 사전 학습 없이 즉시 실행되는 추천 AI 길찾기, 또는 직접 학습한 사용자 AI 중 선택합니다.");
         navSources = Choices(cNavBlock, new[] { "일반 탐색", "추천 AI", "사용자 AI" }, index =>
         {
-            CourseNavigationMode = (CourseNavMode)index;
-            Paint(navSources, index);
-            RefreshCourseNavSubControls();
+            SetCourseNavMode((CourseNavMode)index);
         }, segmented: true);
 
         courseClassicalGroup = Group(cNavBlock, "ClassicalCourseNav");
@@ -403,8 +401,8 @@ public sealed partial class SimulationView
         }, segmented: true);
 
         courseLearnedAiGroup = Group(cNavBlock, "LearnedAiCourseNav");
-        courseNavModelLabel = Label(courseLearnedAiGroup, "선택된 길찾기 AI: 저장된 모델 없음", 12, 0, muted);
-        MakeButton(courseLearnedAiGroup, "저장된 길찾기 모델 목록", () => OpenNavigationModelPicker(forCourse: true), false, 30);
+        courseNavModelLabel = Label(courseLearnedAiGroup, "선택된 길찾기 모델: 없음", 12, 0, muted);
+        MakeButton(courseLearnedAiGroup, "저장된 길찾기 모델 선택", () => OpenNavigationModelPicker(forCourse: true), false, 30);
 
         Paint(walkSources, 0);
         Paint(jumpSources, 0);
@@ -478,6 +476,7 @@ public sealed partial class SimulationView
         courseRecAiGroup.gameObject.SetActive(CourseNavigationMode == CourseNavMode.RecommendedAi);
         if (courseLearnedAiGroup != null)
             courseLearnedAiGroup.gameObject.SetActive(CourseNavigationMode == CourseNavMode.LearnedAi);
+        RefreshSelectedModelLabels();
         if (motorScrollContent != null) RebuildLayout(motorScrollContent);
     }
 
@@ -485,18 +484,21 @@ public sealed partial class SimulationView
     {
         MotorDemoSource = source;
         Paint(motorSources, (int)source);
+        RefreshSelectedModelLabels();
     }
 
     public void SetCourseWalkSource(MotorSource source)
     {
         CourseWalkSource = source;
         Paint(walkSources, (int)source);
+        RefreshSelectedModelLabels();
     }
 
     public void SetCourseJumpSource(MotorSource source)
     {
         CourseJumpSource = source;
         Paint(jumpSources, (int)source);
+        RefreshSelectedModelLabels();
     }
 
     public void SetCourseNavMode(CourseNavMode mode)

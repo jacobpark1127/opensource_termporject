@@ -1000,7 +1000,16 @@ public sealed class MotorSimulation : MonoBehaviour
         if (!string.IsNullOrEmpty(named)) return named;
         if (models[(int)ch, (int)kind] != null) return $"현재 세션 학습 ({models[(int)ch, (int)kind].completedPairs}쌍)";
         var saved = ModelLibrary.ListMotorModels(kind, ch);
-        return saved.Count > 0 ? saved[0].name : "저장된 모델 없음";
+        return saved.Count > 0 ? saved[0].name : "없음";
+    }
+
+    public void OnSavedModelDeleted(MotorTask kind, CharacterKind ch, string deletedName)
+    {
+        if (string.Equals(selectedModelNames[(int)ch, (int)kind], deletedName, StringComparison.OrdinalIgnoreCase))
+        {
+            selectedModelNames[(int)ch, (int)kind] = null;
+            models[(int)ch, (int)kind] = null;
+        }
     }
 
     public bool SelectSavedMotorModel(MotorTask kind, SavedModelEntry entry, out string message)
