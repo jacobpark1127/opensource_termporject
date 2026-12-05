@@ -2,16 +2,23 @@
 
 테크뇽과 사람(휴머노이드) 두 캐릭터의 걷기·점프를 Unity 물리로 학습시키고, 연속 좌표 길찾기 AI(Q-learning·DQN·REINFORCE) 및 일반 탐색 경로와 결합해 사용자 편집이 가능한 장애물 코스를 완주하는 프로젝트입니다.
 
-## Windows 실행 파일로 실행 (GitHub Releases)
+## Windows 실행 파일로 실행 (GitHub Releases · 저장소 직접 다운로드)
 
-Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 바로 실행할 수 있습니다. 실행 파일은 용량 관리와 깔끔한 배포를 위해 **GitHub Releases**를 통해 제공합니다.
+Windows 64비트에서 Unity Hub나 Unity 에디터 설치 없이 바로 실행할 수 있습니다. **GitHub Releases**와 **본 저장소 루트 파일** 두 경로 모두 동일한 최신 실행 파일(`Technyong-Windows-x64.exe`)을 제공합니다.
 
-1. GitHub 저장소의 **[최신 릴리즈(Releases) 페이지](https://github.com/jacobpark1127/opensource_termporject/releases/latest)**로 이동합니다.
-2. 하단 **Assets** 목록에서 **[`Technyong-Windows-x64.exe`](https://github.com/jacobpark1127/opensource_termporject/releases/download/v1.0.0/Technyong-Windows-x64.exe)**를 클릭해 다운로드합니다.
-3. 받은 EXE를 더블클릭합니다. 실행에 필요한 파일을 임시 폴더(`%TEMP%`)에 자동으로 풀어 게임을 시작하며, 종료 시 임시 파일은 자동 정리됩니다.
-   - 처음 실행할 때 Microsoft Defender SmartScreen의 **Windows의 PC 보호** 화면이 뜨면, 이 저장소의 공식 릴리즈 파일인지 확인한 뒤 **추가 정보(More info)** 또는 **자세히 보기**를 누르고 **실행(Run anyway)**을 선택하세요. [Microsoft SmartScreen 안내](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+- **방법 A — GitHub Releases에서 다운로드 (권장)**
+  1. GitHub 저장소의 **[최신 릴리즈(Releases) 페이지](https://github.com/jacobpark1127/opensource_termporject/releases/latest)**로 이동합니다.
+  2. 하단 **Assets** 목록에서 **[`Technyong-Windows-x64.exe`](https://github.com/jacobpark1127/opensource_termporject/releases/download/v1.0.0/Technyong-Windows-x64.exe)**를 클릭해 다운로드합니다.
+- **방법 B — 본 저장소에서 직접 다운로드**
+  1. 저장소 루트의 **[`Technyong-Windows-x64.exe`](Technyong-Windows-x64.exe)** 파일을 연 뒤 **View raw**(또는 우측 다운로드 아이콘)를 눌러 내려받습니다.
+  2. 저장소를 `git clone`으로 받아 실행할 경우 Git LFS 파일(`*.exe`)이므로 `git lfs pull`을 실행해 실제 실행 파일을 받아야 합니다. (GitHub의 `Code → Download ZIP`에는 LFS 포인터만 포함될 수 있으므로 웹에서 개별 파일 다운로드 또는 GitHub Releases 이용을 권장합니다.)
+
+### 다운로드 후 실행 방법
+
+1. 받은 `Technyong-Windows-x64.exe`를 더블클릭합니다. 실행에 필요한 파일을 임시 폴더(`%TEMP%`)에 자동으로 풀어 게임을 시작하며, 종료 시 임시 파일은 자동 정리됩니다.
+   - 처음 실행할 때 Microsoft Defender SmartScreen의 **Windows의 PC 보호** 화면이 뜨면, 이 저장소의 공식 파일인지 확인한 뒤 **추가 정보(More info)** 또는 **자세히 보기**를 누르고 **실행(Run anyway)**을 선택하세요. [Microsoft SmartScreen 안내](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
    - 사용자가 저장한 모델·리더보드 기록·맵·설정은 임시 폴더가 아닌 `%USERPROFILE%\AppData\LocalLow\DefaultCompany\opensource\Technyong`에 영구 저장되므로, 앱을 종료했다가 다시 실행해도 모든 데이터가 그대로 유지됩니다.
-4. 시작 화면에서 **Start**를 누르고 캐릭터를 선택합니다. 처음 실행한다면 **최종 장애물 달리기**에서 기본 설정으로 **최종 달리기 실행**을 누르면 코스 완주 흐름을 바로 볼 수 있습니다. [화면별 사용법](#실제-실행-화면으로-따라-하기)
+2. 시작 화면에서 **Start**를 누르고 캐릭터를 선택합니다. 처음 실행한다면 **최종 장애물 달리기**에서 기본 설정으로 **최종 달리기 실행**을 누르면 코스 완주 흐름을 바로 볼 수 있습니다. [화면별 사용법](#실제-실행-화면으로-따라-하기)
 
 ## Unity에서 실행
 
